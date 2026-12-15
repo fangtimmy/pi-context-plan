@@ -45,7 +45,7 @@ export const SUBMIT_PLAN_TOOL: Tool = {
             id: { type: "string", description: "Exact session entry id from the input." },
             rewrite: {
               type: "string",
-              description: "Optional replacement content. Do not rewrite assistant entries containing tool calls.",
+              description: "Shorter replacement for user or assistant text, mainly verbose assistant prose. Never rewrite tool results, custom messages, or assistant entries containing tool calls.",
             },
           },
         },
@@ -158,6 +158,9 @@ export function resolvePlan(raw: unknown, entries: Entry[], preserveUserMessages
   // Map iteration also visits pairs added while walking the plan.
   for (const [id, item] of items) {
     const message = byId.get(id)!.message;
+    if (item.rewrite !== undefined && message.role !== "user" && message.role !== "assistant") {
+      throw new Error(`cannot rewrite ${message.role} entry: ${id}`);
+    }
     if (message.role === "toolResult") keepPair(calls.get(message.toolCallId), message.toolCallId);
     if (message.role === "assistant") {
       for (const block of message.content) {

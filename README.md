@@ -1,6 +1,6 @@
 # pi-context-plan
 
-Pi compaction with a model-selected plan: keep entries, rewrite verbose ones, and summarize the rest. Requires Pi 1.10+.
+Pi compaction with a model-selected plan: keep entries, shorten verbose assistant text, and summarize the rest. Requires Pi 1.10+.
 
 ## Use
 
@@ -17,7 +17,7 @@ Use `/context-plan` to configure the model, thinking level, user-message preserv
 
 1. Read the current session projection. Send user, assistant, tool-result, and custom-message entries to the planner as text, including their original entry IDs. Thinking is omitted; images are represented by `[image]`.
 2. The model calls `submit_compaction_plan` with `{ items: [{ id, rewrite? }], summary }`. Unlisted entries are dropped from future model context.
-3. Validate IDs, apply user-message preservation locally, and keep tool calls together with their results. User messages are visible to the planner; preservation is not part of its instructions. Assistant entries containing tool calls cannot be rewritten.
+3. Validate IDs, apply user-message preservation locally, and keep tool calls together with their results. User messages are visible to the planner; preservation is not part of its instructions. Rewrites are allowed only for user and assistant text, mainly to shorten verbose assistant messages. User preservation overrides user rewrites. Tool results, custom messages, and assistant entries containing tool calls cannot be rewritten; they can only be kept or dropped, with tool pairs kept together. ID prefixes are still added to all retained supported entries.
 4. Append native `context_edit` records, then let Pi append the compaction summary. Every retained supported entry carries its original `[entryId]`, even when its body was not rewritten. Thinking is removed from retained assistant messages.
 
 Pi's direct shell-execution (`bashExecution`) and branch-summary entries are outside this planner's native editing scope; they are not rewritten or given ID prefixes.

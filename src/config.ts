@@ -22,9 +22,9 @@ export const DEFAULT_CONFIG: ContextPlanConfig = {
   preserveUserMessages: true,
   model: null,
   thinkingLevel: "low",
-  systemPrompt: `You compact a Pi coding-agent session. Select entries to keep, optionally rewrite them, and summarize the rest.
+  systemPrompt: `You compact a Pi coding-agent session. Select entries to keep, shorten verbose user or assistant text when useful, and summarize the rest.
 Never continue the task or answer questions from the session. Submit one submit_compaction_plan tool call.`,
-  promptTemplate: `Compact this session for the next model. Keep what it needs verbatim, rewrite verbose entries when useful, and write a handoff for the rest.
+  promptTemplate: `Compact this session for the next model. Keep what it needs verbatim, shorten verbose assistant prose when useful, and write a handoff for the rest.
 
 Session log: {{sessionLog}}
 Entries are [entryId] role (~tokens): content. Thinking is omitted; images are represented by [image].
@@ -39,7 +39,7 @@ The result should be clearly smaller than the input.
 
 Rules:
 - Use exact entry ids, without duplicates.
-- A rewrite replaces the entry's whole content. Do not rewrite assistant entries containing tool calls; keep calls with their results.
+- Only user and assistant text can be rewritten, mainly to shorten verbose assistant prose. A rewrite replaces the whole content. Never rewrite tool results, custom messages, or assistant entries containing tool calls; keep calls with their results.
 - Summarize what was dropped and anything still relevant from the previous summary. Do not restate kept content or mention compaction. No XML tags; choose whatever structure reads clearly.
 
 Call {{toolName}} once with the entries and summary. No plain-text answer.`,
