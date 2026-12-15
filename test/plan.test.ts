@@ -71,7 +71,6 @@ describe.skipIf(skipReal)("the real session", () => {
       const prompt = buildPlanPrompt({
         entries,
         sessionFile: file,
-        budgetTokens: 20_000,
         template: DEFAULT_PROMPT_TEMPLATE,
       });
       expect(prompt).toContain("<candidates>");
@@ -106,14 +105,14 @@ describe.skipIf(skipReal)("the real session", () => {
           ![rewriteable.id, toolCall.id, plainKeep.id].includes(entry.id),
       )!;
 
-      expect(() => validatePlan({ items: [{ id: "deadbeef" }], summary: "x" }, entries, 20_000)).toThrow(
+      expect(() => validatePlan({ items: [{ id: "deadbeef" }], summary: "x" }, entries)).toThrow(
         /unknown or protected/,
       );
       expect(() =>
-        validatePlan({ items: [{ id: plainKeep.id }, { id: plainKeep.id }], summary: "x" }, entries, 20_000),
+        validatePlan({ items: [{ id: plainKeep.id }, { id: plainKeep.id }], summary: "x" }, entries),
       ).toThrow(/duplicate/);
       expect(() =>
-        validatePlan({ items: [{ id: toolCall.id, rewrite: "bad" }], summary: "x" }, entries, 20_000),
+        validatePlan({ items: [{ id: toolCall.id, rewrite: "bad" }], summary: "x" }, entries),
       ).toThrow(/tool calls/);
 
       const resolved = validatePlan(
@@ -122,7 +121,6 @@ describe.skipIf(skipReal)("the real session", () => {
           summary: "handoff summary",
         },
         entries,
-        20_000,
       );
       // Tool results follow their calls, and protected user messages are never dropped.
       for (const callId of toolCall.toolCallIds) {
@@ -181,7 +179,7 @@ describe.skipIf(skipReal)("the real session", () => {
       // Surviving entries keep their prefix exactly once across compactions.
       const secondEntries = collectEntries(next, DEFAULT_OPTIONS);
       const surviving: EntryView = secondEntries.candidates.find((entry) => entry.id === plainKeep.id)!;
-      const secondResolved = validatePlan({ items: [{ id: surviving.id }], summary: "second" }, secondEntries, 20_000);
+      const secondResolved = validatePlan({ items: [{ id: surviving.id }], summary: "second" }, secondEntries);
       expect(buildEdits(secondEntries, secondResolved).filter((edit) => edit.targetId === surviving.id)).toHaveLength(0);
       expect(surviving.preview.match(new RegExp(`\\[${surviving.id}\\]`, "g"))).toHaveLength(1);
     } finally {
@@ -213,7 +211,6 @@ describe("summary and prompt", () => {
     const prompt = buildPlanPrompt({
       entries,
       sessionFile: "/tmp/s.jsonl",
-      budgetTokens: 1000,
       template: DEFAULT_PROMPT_TEMPLATE,
     });
     expect(prompt.match(/<previous-summary>/g)).toHaveLength(1);
@@ -223,14 +220,14 @@ describe("summary and prompt", () => {
     expect(prompt.indexOf("\nRules:")).toBeLessThan(prompt.indexOf(`Call ${SUBMIT_PLAN_TOOL_NAME}`));
   });
 
-  test("the summary shares the budget with the kept entries", () => {
+  test("the model's selection is taken as written", () => {
     const entries = fakeEntries(3);
-    expect(() => validatePlan({ items: [], summary: "x".repeat(4000) }, entries, 100)).toThrow(/summary/);
-
-    const resolved = validatePlan({ items: [{ id: "e1" }, { id: "e2" }, { id: "e3" }], summary: "short" }, entries, 100);
+    const resolved = validatePlan(
+      { items: [{ id: "e1" }, { id: "e2" }, { id: "e3" }], summary: "x".repeat(4000) },
+      entries,
+    );
+    expect(resolved.kept.size).toBe(3);
     expect(resolved.summaryTokens).toBeGreaterThan(0);
-    expect(resolved.tokens + resolved.summaryTokens).toBeLessThanOrEqual(102);
-    expect(resolved.kept.size).toBeLessThan(3);
   });
 });
 

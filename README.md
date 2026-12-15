@@ -58,7 +58,6 @@ Setting a value back to its default removes it from that scope's file.
 | `{{sessionLog}}` | Absolute session JSONL path, or an ephemeral-session note |
 | `{{protectedCount}}` | Number of protected user messages |
 | `{{protectedNote}}` | Sentence describing protected messages (empty when none) |
-| `{{budgetTokens}}` | Post-compaction target from Pi's effective `keepRecentTokens` (a target, not a quota) |
 | `{{previousSummary}}` | Previous compaction summary, or `(none)` |
 | `{{candidates}}` | Candidate lines with `[entryId]`, role, token estimate, preview |
 | `{{toolName}}` | Output tool name (`submit_compaction_plan`) |
@@ -70,9 +69,9 @@ If a template omits `{{candidates}}`, the candidate list is appended automatical
 1. Model-visible entries (`user`, `assistant`, `toolResult`, `custom`) are collected; thinking blocks are omitted from the planning view. Entries are sent whole — the planner reads exactly what the next model would read, so its per-entry token estimate matches the content.
 2. With `preserveUserMessages` enabled, user entries are hidden from candidates and always kept.
 3. The planning call declares a single tool, `submit_compaction_plan`, with `{ items: [{ id, rewrite? }], summary }`. The plan is read from the tool-call arguments.
-4. Validation checks ids exist and are unique, rejects rewrites on assistant entries with tool calls, repairs tool call/result pairs, and trims over-budget selections oldest-first (protected messages are never trimmed). The summary shares the same budget as the kept entries.
+4. Validation checks ids exist and are unique, rejects rewrites on assistant entries with tool calls, and repairs tool call/result pairs. The model's selection is applied as written; the plan is never trimmed.
 5. Dropped entries receive `context_edit` omissions; kept entries receive an id prefix (thinking stripped); rewrites replace content; a compaction entry is appended whose summary is a tag-free handoff body (Pi wraps it in `<summary>` itself) plus the session log path, with the plan in `details`.
-6. If the model answers without calling the tool, the request is repeated once with a nudge. If it still does not produce a usable plan, the extension returns nothing and Pi runs its own summarizer.
+6. If the model answers without calling the tool, the request is repeated once with a nudge. If it still does not produce a usable plan, the extension returns nothing and Pi runs its own summarizer. A plan that does not actually free context is reported but still applied.
 
 ## Tests
 

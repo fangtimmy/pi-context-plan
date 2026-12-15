@@ -48,7 +48,7 @@ export interface ResolvedPlan {
   kept: Map<string, PlanItem>;
   summary: string;
   tokens: number;
-  /** Estimated cost of the handoff summary itself; it shares the budget with kept entries. */
+  /** Estimated cost of the handoff summary itself, which lands on top of the kept entries. */
   summaryTokens: number;
   earliestKeptId?: string;
 }
@@ -311,12 +311,11 @@ export const SUBMIT_PLAN_TOOL: Tool = {
 export interface PromptInput {
   entries: CollectedEntries;
   sessionFile?: string;
-  budgetTokens: number;
   template: string;
 }
 
 export function buildPlanPrompt(input: PromptInput): string {
-  const { entries, sessionFile, budgetTokens, template } = input;
+  const { entries, sessionFile, template } = input;
   const sessionLog = sessionFile ?? "(ephemeral session — no session file)";
   const lines = entries.candidates.map(formatCandidateLine).join("\n");
   const protectedNote =
@@ -329,7 +328,6 @@ export function buildPlanPrompt(input: PromptInput): string {
     sessionLog,
     protectedCount: String(entries.protectedEntries.length),
     protectedNote,
-    budgetTokens: String(budgetTokens),
     previousSummary,
     candidates: lines,
     toolName: SUBMIT_PLAN_TOOL_NAME,
@@ -393,7 +391,6 @@ function pairIndex(all: readonly EntryView[]): {
 export function validatePlan(
   plan: Plan,
   entries: CollectedEntries,
-  budgetTokens: number,
 ): ResolvedPlan {
   const candidateById = new Map(entries.candidates.map((entry) => [entry.id, entry]));
   const kept = new Map<string, PlanItem>();
@@ -413,7 +410,7 @@ export function validatePlan(
   }
 
   const { calls, results } = pairIndex(entries.all);
-  // Repair tool call/result pairs before budgeting so a pair is never split.
+  // Repair tool call/result pairs so a pair is never split.
   const queue = [...kept.keys()];
   while (queue.length > 0) {
     const id = queue.pop();
@@ -438,67 +435,9 @@ export function validatePlan(
     }
   }
 
-  // Budget trimming drops the oldest trimmable tool pair / entry first.
-  const parent = new Map<string, string>();
-  const find = (id: string): string => {
-    let root = id;
-    while (parent.get(root) !== undefined && parent.get(root) !== root) {
-      root = parent.get(root) as string;
-    }
-    let current = id;
-    while (current !== root) {
-      const next = parent.get(current) as string;
-      parent.set(current, root);
-      current = next;
-    }
-    return root;
-  };
-  const union = (a: string, b: string): void => {
-    const ra = find(a);
-    const rb = find(b);
-    if (ra !== rb) parent.set(ra, rb);
-  };
-  for (const entry of entries.all) {
-    parent.set(entry.id, entry.id);
-  }
-  for (const [callId, call] of calls) {
-    const result = results.get(callId);
-    if (result) union(call.id, result.id);
-  }
-
-  const units = new Map<string, EntryView[]>();
-  for (const entry of entries.all) {
-    if (!kept.has(entry.id)) continue;
-    const root = find(entry.id);
-    const unit = units.get(root) ?? [];
-    unit.push(entry);
-    units.set(root, unit);
-  }
-  const protectedTokens = entries.protectedEntries.reduce((sum, entry) => sum + entry.tokens, 0);
-  // The summary lands in the next context on top of the kept entries, so it is
-  // part of the budget rather than a free addition. A summary that cannot fit
-  // even alone is rejected instead of silently pushed over budget.
+  // The model's selection is taken as written. Only the summary's own cost is
+  // recorded, so the caller can tell whether the result actually frees context.
   const summaryTokens = textTokens(plan.summary);
-  if (summaryTokens > budgetTokens) {
-    throw new Error(`summary needs ~${summaryTokens} tokens but the budget is ${budgetTokens}`);
-  }
-  const limit = Math.max(0, budgetTokens - summaryTokens);
-  const effectiveLimit = Math.max(limit, protectedTokens);
-  let total = [...kept.keys()].reduce((sum, id) => {
-    const entry = entries.all.find((candidate) => candidate.id === id);
-    return sum + (entry?.tokens ?? 0);
-  }, 0);
-
-  const trimmable = [...units.values()]
-    .filter((unit) => !unit.some((entry) => entry.protected))
-    .sort((a, b) => Math.min(...a.map((entry) => entry.index)) - Math.min(...b.map((entry) => entry.index)));
-  for (const unit of trimmable) {
-    if (total <= effectiveLimit) break;
-    for (const entry of unit) {
-      kept.delete(entry.id);
-      total -= entry.tokens;
-    }
-  }
 
   const orderedItems: PlanItem[] = [];
   let earliestKeptId: string | undefined;
@@ -512,7 +451,10 @@ export function validatePlan(
   const resolved: ResolvedPlan = {
     kept: new Map(orderedItems.map((item) => [item.id, item])),
     summary: plan.summary,
-    tokens: total,
+    tokens: orderedItems.reduce(
+      (sum, item) => sum + (entries.all.find((entry) => entry.id === item.id)?.tokens ?? 0),
+      0,
+    ),
     summaryTokens,
   };
   if (earliestKeptId !== undefined) resolved.earliestKeptId = earliestKeptId;

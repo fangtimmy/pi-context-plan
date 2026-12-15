@@ -100,7 +100,7 @@ test.skipIf(skipReal)("compaction uses configured model, thinking level, prompt 
       thinkingLevel: "high",
       maxOutputTokens: 1234,
       promptTemplate:
-        "CUSTOM session={{sessionLog}} budget={{budgetTokens}} tool={{toolName}} protected={{protectedCount}}\n{{protectedNote}}\nprev={{previousSummary}}\n{{candidates}}",
+        "CUSTOM session={{sessionLog}} tool={{toolName}} protected={{protectedCount}}\n{{protectedNote}}\nprev={{previousSummary}}\n{{candidates}}",
     });
 
     const harness = makeHarness({
@@ -143,7 +143,6 @@ test.skipIf(skipReal)("compaction uses configured model, thinking level, prompt 
     const prompt = context.messages[0]!.content[0]!.text;
     expect(prompt).toContain("CUSTOM session=");
     expect(prompt).toContain(sessionFile);
-    expect(prompt).toContain("budget=20000");
     expect(prompt).toContain(`tool=${SUBMIT_PLAN_TOOL_NAME}`);
     expect(prompt).toContain(`protected=${entries.protectedEntries.length}`);
     expect(prompt).toContain(`[${selected.id}]`);

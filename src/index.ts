@@ -76,11 +76,9 @@ export default function contextPlanExtension(pi: ExtensionAPI): void {
     });
     if (entries.candidates.length === 0) return;
 
-    const budgetTokens = Math.max(1, event.preparation.settings.keepRecentTokens);
     const sessionFile = ctx.sessionManager.getSessionFile();
     const prompt = buildPlanPrompt({
       entries,
-      budgetTokens,
       template: config.promptTemplate,
       ...(sessionFile ? { sessionFile } : {}),
     });
@@ -160,7 +158,7 @@ export default function contextPlanExtension(pi: ExtensionAPI): void {
 
     let resolved;
     try {
-      resolved = validatePlan(plan, entries, budgetTokens);
+      resolved = validatePlan(plan, entries);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       notify(ctx, `context-plan: invalid plan (${message}); leaving compaction to Pi`, "warning");

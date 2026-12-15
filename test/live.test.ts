@@ -218,8 +218,6 @@ test.skipIf(skipLive)(
       for (const item of compaction.details!.items) {
         expect(allIds.has(item.id)).toBe(true);
       }
-      // Context after compaction must fit the plan's budget or just protected messages.
-      expect(compaction.details!.keptTokens).toBeLessThanOrEqual(20000);
     } finally {
       await rm(sessionDir, { recursive: true, force: true });
       await rm(root, { recursive: true, force: true });

@@ -165,7 +165,7 @@ async function openSettingsOverlay(
         id: "promptTemplate",
         label: "Prompt template",
         description:
-          "Enter to edit in the multiline editor. Placeholders: {{sessionLog}}, {{budgetTokens}}, {{protectedNote}}, {{previousSummary}}, {{candidates}}, {{toolName}}.",
+          "Enter to edit in the multiline editor. Placeholders: {{sessionLog}}, {{protectedNote}}, {{previousSummary}}, {{candidates}}, {{toolName}}.",
         currentValue: "edit...",
         values: ["edit..."],
       },

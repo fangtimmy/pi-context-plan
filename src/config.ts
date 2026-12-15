@@ -57,7 +57,7 @@ Candidate lines are \`[entryId] role (~tokens): content\`, with complete content
 
 Keep what no tool can reproduce: reasoning, decisions and their reasons, findings, failing output, and state that nothing else in this context states. Drop what a file read or a command re-run would hand back. Never drop the entries that carry the task in flight; when two entries say the same thing, keep the newer one.
 
-The session aims to continue from about {{budgetTokens}} tokens. Going over is fine when it is the only way to keep something only this conversation knows.
+The result has to be clearly smaller than what it replaces.
 
 Rules:
 - Exact ids only; one unknown or duplicate id invalidates the plan.
