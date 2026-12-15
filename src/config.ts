@@ -22,7 +22,6 @@ export interface ModelRef {
 export interface ContextPlanConfig {
   enabled: boolean;
   preserveUserMessages: boolean;
-  maxPreviewChars: number;
   maxOutputTokens: number;
   model: ModelRef | null;
   thinkingLevel: PlanThinkingLevel;
@@ -31,31 +30,40 @@ export interface ContextPlanConfig {
 
 export type ConfigScope = "global" | "project";
 
-export const DEFAULT_PROMPT_TEMPLATE = `You are compacting the context of a Pi coding-agent session.
-Session log: {{sessionLog}}
-Each candidate entry starts with its permanent session entryId in square brackets. Thinking blocks are already omitted from this view.
-{{protectedNote}}
-Select which entries to keep so another model can continue the work with enough constraints, decisions, file paths, errors, and state. Drop redundant chatter and stale exploratory tool output. Entries not selected are removed from future model context, but remain in the session log.
-Budgets: keep the selected entries (plus protected messages) under roughly {{budgetTokens}} tokens total.
-{{previousSummary}}
+// The candidates sit between the framing and the rules on purpose: the model
+// reads the data first and hits the hard constraints immediately before it
+// emits the tool call, which is where ids and conventions get violated. codex-rs,
+// opencode, and DeepSeek's harness all end their prompt with the directive.
+//
+// The summary stays at three sections because kept entries and the protected
+// user messages already carry intent, requirements, and file contents verbatim.
+// Summarizers that replace the whole history need sections for those; we only
+// need the seams of what was dropped.
+export const DEFAULT_PROMPT_TEMPLATE = `Compact a Pi coding-agent session: keep the entries another model needs verbatim, and write a handoff for the rest.
 
-Call the {{toolName}} tool exactly once with your selection and handoff summary. Do not answer in plain text.
-Rules:
-- Use exact ids from the candidate list below. Unknown or duplicate ids invalidate the whole plan.
-- Each item's id is required. "rewrite" is optional; when present it replaces that entry's entire content.
-- Never rewrite an assistant entry that contains tool calls.
-- Keep each tool call together with its tool result; the validator repairs missing pairs automatically.
-- "summary" must capture what the remaining conversation is doing and what comes next.
-- Stay within the token budget; if it is tight, prefer dropping old tool results over dropping decisions or constraints.
+Session log: {{sessionLog}}
+Candidate lines are \`[entryId] role (~tokens): content\`, with complete content and no thinking blocks. Unlisted entries stay in the session log but leave the model's context.
+{{protectedNote}}
+{{previousSummary}}
 
 <candidates>
 {{candidates}}
-</candidates>`;
+</candidates>
+
+Keep entries the next model would have to re-run a tool to recover: decisions with their reasons, failing output, contents of a file it will edit, and state no other kept entry states. Drop what a later result superseded, and what is cheap to recover.
+
+Rules:
+- Exact ids only; one unknown or duplicate id invalidates the plan.
+- "rewrite" replaces an entry's whole content — shrink verbose entries to the facts that matter. Never rewrite an assistant entry that contains tool calls; keep calls with their results.
+- Kept entries plus the summary must fit in {{budgetTokens}} tokens.
+- The summary fills only what the dropped entries carried. Do not restate kept content, do not mention compaction, no XML tags.
+- Summary sections, terse single-line bullets, omit empty ones: State, Decisions, Next.
+
+Call {{toolName}} once with the ids and the summary. No plain-text answer.`;
 
 export const DEFAULT_CONFIG: ContextPlanConfig = {
   enabled: true,
   preserveUserMessages: true,
-  maxPreviewChars: 2000,
   maxOutputTokens: 8192,
   model: null,
   thinkingLevel: "low",
@@ -106,12 +114,6 @@ export function parseConfig(raw: unknown, warn?: (message: string) => void): Con
   if (typeof raw.preserveUserMessages === "boolean") config.preserveUserMessages = raw.preserveUserMessages;
   else if (raw.preserveUserMessages !== undefined) {
     warn?.("pi-context-plan.preserveUserMessages must be a boolean.");
-  }
-
-  if (raw.maxPreviewChars !== undefined) {
-    const value = parsePositiveInt(raw.maxPreviewChars, 100, 50_000);
-    if (value !== undefined) config.maxPreviewChars = value;
-    else warn?.("pi-context-plan.maxPreviewChars must be an integer between 100 and 50000.");
   }
 
   if (raw.maxOutputTokens !== undefined) {
@@ -189,7 +191,6 @@ export function loadConfig(
 export type ConfigPatch = Partial<{
   enabled: boolean;
   preserveUserMessages: boolean;
-  maxPreviewChars: number;
   maxOutputTokens: number;
   model: ModelRef | null;
   thinkingLevel: PlanThinkingLevel;

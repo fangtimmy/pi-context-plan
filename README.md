@@ -22,7 +22,6 @@ Run `/context-plan` in the TUI to configure:
 - **Compaction model** — any available model, or the session model
 - **Thinking level** — `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`
 - **Preserve user messages** — keep every user message (default on)
-- **Preview chars per entry**
 - **Max output tokens**
 - **Prompt template** — multiline editor
 - **Enabled**
@@ -43,7 +42,6 @@ Example:
   "model": { "provider": "magpie", "id": "deepseek/deepseek-flash" },
   "thinkingLevel": "low",
   "preserveUserMessages": true,
-  "maxPreviewChars": 2000,
   "maxOutputTokens": 8192,
   "promptTemplate": "..."
 }
@@ -67,11 +65,11 @@ If a template omits `{{candidates}}`, the candidate list is appended automatical
 
 ## Behavior
 
-1. Model-visible entries (`user`, `assistant`, `toolResult`, `custom`) are collected; thinking blocks are omitted from the planning view.
+1. Model-visible entries (`user`, `assistant`, `toolResult`, `custom`) are collected; thinking blocks are omitted from the planning view. Entries are sent whole — the planner reads exactly what the next model would read, so its per-entry token estimate matches the content.
 2. With `preserveUserMessages` enabled, user entries are hidden from candidates and always kept.
 3. The planning call declares a single tool, `submit_compaction_plan`, with `{ items: [{ id, rewrite? }], summary }`. The plan is read from the tool-call arguments.
-4. Validation checks ids exist and are unique, rejects rewrites on assistant entries with tool calls, repairs tool call/result pairs, and trims over-budget selections oldest-first (protected messages are never trimmed). Missing or invalid tool calls use a deterministic fallback.
-5. Dropped entries receive `context_edit` omissions; kept entries receive an id prefix (thinking stripped); rewrites replace content; a compaction entry is appended with the session log path in its summary and the plan in `details`.
+4. Validation checks ids exist and are unique, rejects rewrites on assistant entries with tool calls, repairs tool call/result pairs, and trims over-budget selections oldest-first (protected messages are never trimmed). The summary shares the same budget as the kept entries. Missing or invalid tool calls use a deterministic fallback.
+5. Dropped entries receive `context_edit` omissions; kept entries receive an id prefix (thinking stripped); rewrites replace content; a compaction entry is appended whose summary is a tag-free handoff body (Pi wraps it in `<summary>` itself) plus the session log path, with the plan in `details`.
 
 ## Tests
 

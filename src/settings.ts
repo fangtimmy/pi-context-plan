@@ -24,7 +24,6 @@ export const SETTINGS_COMMAND = "context-plan";
 
 const SESSION_MODEL_VALUE = "__session_model__";
 
-const PREVIEW_CHOICES = ["500", "1000", "2000", "4000", "8000", "16000"];
 const OUTPUT_CHOICES = ["2048", "4096", "8192", "16384", "32768"];
 
 function modelKey(model: ModelRef): string {
@@ -155,13 +154,6 @@ async function openSettingsOverlay(
         values: ["true", "false"],
       },
       {
-        id: "maxPreviewChars",
-        label: "Preview chars per entry",
-        description: "Maximum characters of each entry shown to the planning model.",
-        currentValue: String(state.config.maxPreviewChars),
-        values: withCurrentChoice(PREVIEW_CHOICES, state.config.maxPreviewChars),
-      },
-      {
         id: "maxOutputTokens",
         label: "Max output tokens",
         description: "Output token cap for the planning request (clamped to the model limit).",
@@ -196,7 +188,6 @@ async function openSettingsOverlay(
       settingsList.updateValue("model", modelDisplay(state.config.model));
       settingsList.updateValue("thinkingLevel", state.config.thinkingLevel);
       settingsList.updateValue("preserveUserMessages", String(state.config.preserveUserMessages));
-      settingsList.updateValue("maxPreviewChars", String(state.config.maxPreviewChars));
       settingsList.updateValue("maxOutputTokens", String(state.config.maxOutputTokens));
       settingsList.updateValue("enabled", String(state.config.enabled));
       note.setText(noteText());
@@ -238,12 +229,6 @@ async function openSettingsOverlay(
           case "preserveUserMessages":
             save({ preserveUserMessages: newValue === "true" });
             break;
-          case "maxPreviewChars": {
-            const value = Number.parseInt(newValue, 10);
-            if (Number.isFinite(value) && value >= 100) save({ maxPreviewChars: value });
-            refreshValues();
-            break;
-          }
           case "maxOutputTokens": {
             const value = Number.parseInt(newValue, 10);
             if (Number.isFinite(value) && value >= 128) save({ maxOutputTokens: value });
@@ -300,7 +285,6 @@ export function formatConfigSummary(cwd: string, agentDir: string): string {
     `model: ${config.model ? `${config.model.provider}/${config.model.id}` : "(session model)"}`,
     `thinking level: ${config.thinkingLevel}`,
     `preserve user messages: ${config.preserveUserMessages}`,
-    `preview chars: ${config.maxPreviewChars}`,
     `max output tokens: ${config.maxOutputTokens}`,
     `prompt template: ${config.promptTemplate === DEFAULT_PROMPT_TEMPLATE ? "default" : `custom (${config.promptTemplate.length} chars)`}`,
     `global config: ${paths.global}`,

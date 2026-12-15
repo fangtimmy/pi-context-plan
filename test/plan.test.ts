@@ -1,18 +1,21 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { convertToLlm, SessionManager } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_PROMPT_TEMPLATE } from "../src/config.ts";
 import {
   buildEdits,
   buildPlanPrompt,
+  CHECKPOINT_PREAMBLE,
   collectEntries,
   DEFAULT_OPTIONS,
   extractSubmitPlanArgs,
   formatCompactionSummary,
+  normalizeSummary,
   parsePlanArguments,
   SUBMIT_PLAN_TOOL_NAME,
   validatePlan,
+  type CollectedEntries,
   type EntryView,
 } from "../src/plan.ts";
 import { copyRealSession, REAL_SESSION, messageText } from "./helpers.ts";
@@ -68,9 +71,8 @@ describe.skipIf(skipReal)("collection from the real session", () => {
       expect(withProtection.candidates.some((entry) => entry.role === "user")).toBe(false);
       expect(withProtection.candidates.every((entry) => entry.id.length > 0)).toBe(true);
       expect(withProtection.candidates.every((entry) => !entry.preview.includes('"type":"thinking"'))).toBe(true);
-      expect(withProtection.candidates.every((entry) => entry.preview.length <= DEFAULT_OPTIONS.maxPreviewChars + 120)).toBe(
-        true,
-      );
+      // Entries are rendered whole: the largest candidate keeps its full content.
+      expect(Math.max(...withProtection.candidates.map((entry) => entry.preview.length))).toBeGreaterThan(4000);
 
       const withoutProtection = collectEntries(projection, {
         ...DEFAULT_OPTIONS,
@@ -227,7 +229,21 @@ describe.skipIf(skipReal)("validation and application on the real session", () =
       if (compaction.type === "compaction") {
         expect(compaction.summary).toContain(file);
         expect(compaction.summary).toContain("handoff summary");
+        // Pi adds the <summary> wrapper when it projects the entry; the stored body
+        // must stay tag-free so the model never sees two nested wrappers.
+        expect(compaction.summary).not.toContain("<summary>");
       }
+
+      const llm = convertToLlm(next.entries.flatMap((entry) => entry.messages) as never) as Array<{
+        content: string | Array<{ text?: string }>;
+      }>;
+      const summaryText = llm
+        .map((message) => (typeof message.content === "string" ? message.content : message.content.map((block) => block.text ?? "").join("\n")))
+        .find((text) => text.includes("compacted into the following summary"));
+      expect(summaryText).toBeDefined();
+      expect(summaryText!.match(/<summary>/g)).toHaveLength(1);
+      expect(summaryText!.match(/<\/summary>/g)).toHaveLength(1);
+      expect(summaryText).toContain(CHECKPOINT_PREAMBLE);
 
       const visible = next.entries.filter((entry) => entry.messages.length > 0);
       const visibleIds = new Set(visible.map((entry) => entry.sourceEntry.id));
@@ -310,5 +326,94 @@ describe.skipIf(skipReal)("validation and application on the real session", () =
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+function fakeEntry(id: string, index: number, tokens: number, role = "user"): EntryView {
+  return {
+    id,
+    index,
+    role,
+    messages: [],
+    tokens,
+    preview: `entry ${id}`,
+    toolCallIds: [],
+    hasToolCalls: false,
+    protected: false,
+  };
+}
+
+function fakeEntries(count: number, tokens = 50): CollectedEntries {
+  const all = Array.from({ length: count }, (_, index) => fakeEntry(`e${index + 1}`, index, tokens));
+  return { all, candidates: all, protectedEntries: [] };
+}
+
+describe("summary shape", () => {
+  test("normalizeSummary reduces every stored shape to the bare body", () => {
+    expect(normalizeSummary("<summary>\nState:\n- a\n</summary>")).toBe("State:\n- a");
+    expect(
+      normalizeSummary(
+        "Session log: /tmp/s.jsonl\nEntry ids in this context are permanent session entry ids.\n\n<summary>\nState:\n- a\n</summary>",
+      ),
+    ).toBe("State:\n- a");
+    expect(normalizeSummary(`${CHECKPOINT_PREAMBLE}\n\nSession log: /tmp/s.jsonl\n\nState:\n- a`)).toBe("State:\n- a");
+    // A closing tag the planning model wrote itself would end Pi's wrapper early.
+    expect(normalizeSummary("State:\n- use </summary> carefully")).toBe("State:\n- use [/summary] carefully");
+    const normalized = normalizeSummary("State:\n- a");
+    expect(normalizeSummary(normalized)).toBe(normalized);
+  });
+
+  test("formatCompactionSummary leaves the wrapper to Pi", () => {
+    const text = formatCompactionSummary("<summary>\nState:\n- done\n</summary>", "/tmp/s.jsonl");
+    expect(text).toContain(CHECKPOINT_PREAMBLE);
+    expect(text).toContain("/tmp/s.jsonl");
+    expect(text).not.toContain("<summary>");
+    expect(normalizeSummary(text)).toBe("State:\n- done");
+  });
+});
+
+describe("plan prompt layout", () => {
+  test("candidates come before the rules and the tool call comes last", () => {
+    const prompt = buildPlanPrompt({
+      entries: fakeEntries(3),
+      sessionFile: "/tmp/s.jsonl",
+      budgetTokens: 1000,
+      template: DEFAULT_PROMPT_TEMPLATE,
+    });
+    const candidatesAt = prompt.indexOf("<candidates>");
+    const rulesAt = prompt.indexOf("\nRules:");
+    const callAt = prompt.indexOf(`Call ${SUBMIT_PLAN_TOOL_NAME}`);
+    expect(candidatesAt).toBeGreaterThan(-1);
+    expect(rulesAt).toBeGreaterThan(candidatesAt);
+    expect(callAt).toBeGreaterThan(rulesAt);
+    expect(prompt).not.toContain("<summary>");
+    expect(prompt).not.toContain("{{");
+  });
+
+  test("a previous summary is normalized and wrapped exactly once", () => {
+    const entries = fakeEntries(2);
+    entries.previousSummary = "<summary>\nState:\n- older\n</summary>";
+    const prompt = buildPlanPrompt({
+      entries,
+      sessionFile: "/tmp/s.jsonl",
+      budgetTokens: 1000,
+      template: DEFAULT_PROMPT_TEMPLATE,
+    });
+    expect(prompt.match(/<previous-summary>/g)).toHaveLength(1);
+    expect(prompt.match(/<\/previous-summary>/g)).toHaveLength(1);
+    expect(prompt).not.toContain("<summary>");
+    expect(prompt).toContain("State:\n- older");
+  });
+});
+
+describe("plan budgeting", () => {
+  test("the summary shares the budget with the kept entries", () => {
+    const entries = fakeEntries(3);
+    expect(() => validatePlan({ items: [], summary: "x".repeat(4000) }, entries, 100)).toThrow(/summary/);
+
+    const resolved = validatePlan({ items: [{ id: "e1" }, { id: "e2" }, { id: "e3" }], summary: "short" }, entries, 100);
+    expect(resolved.summaryTokens).toBeGreaterThan(0);
+    expect(resolved.tokens + resolved.summaryTokens).toBeLessThanOrEqual(102);
+    expect(resolved.kept.size).toBeLessThan(3);
   });
 });

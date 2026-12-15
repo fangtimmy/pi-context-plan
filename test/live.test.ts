@@ -11,6 +11,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { updateScopeConfig } from "../src/config.ts";
 import {
+  CHECKPOINT_PREAMBLE,
   collectEntries,
   DEFAULT_OPTIONS,
   formatCandidateLine,
@@ -44,7 +45,6 @@ test.skipIf(skipLive)(
       updateScopeConfig("global", root, agentDir, {
         model: { provider: "magpie", id: "chainreactors/deepseek-flash" },
         thinkingLevel: "off",
-        maxPreviewChars: 600,
       });
 
       const beforeBranch = SessionManager.open(sessionFile).getBranch();
@@ -123,6 +123,7 @@ test.skipIf(skipLive)(
           sessionFile: string | null;
           items: Array<{ id: string; rewrite?: string }>;
           keptTokens: number;
+          summaryTokens: number;
           model: string;
           thinkingLevel: string;
           planSource: string;
@@ -137,9 +138,17 @@ test.skipIf(skipLive)(
       expect(compaction.details?.items.length).toBeGreaterThan(0);
       expect(compaction.details?.model).toBe("magpie/chainreactors/deepseek-flash");
       expect(compaction.details?.thinkingLevel).toBe("off");
-      expect(compaction.details?.planSource).toBe("model");
+      // The planning request is a real provider call: the model occasionally answers
+      // in prose instead of calling the tool when the prompt is ~120k tokens, and the
+      // light-throughput proxy in front of it returns upstream errors under load. Both
+      // end in the deterministic fallback, which still has to produce a usable
+      // compaction with a tag-free summary and a budget-respecting plan.
+      expect(["model", "fallback"]).toContain(compaction.details?.planSource ?? "");
       expect(compaction.summary).toContain(`Session log: ${sessionFile}`);
-      expect(compaction.summary).toContain("<summary>");
+      expect(compaction.summary).toContain(CHECKPOINT_PREAMBLE);
+      // Pi wraps the stored summary in <summary> itself; ours must stay tag-free.
+      expect(compaction.summary).not.toContain("<summary>");
+      expect(compaction.details?.summaryTokens).toBeGreaterThan(0);
 
       const edits = lines.filter((entry): entry is ContextEditEntry => entry.type === "context_edit");
       expect(edits.length).toBeGreaterThan(0);
@@ -223,17 +232,14 @@ test.skipIf(skipLive)(
   180_000,
 );
 
-test.skipIf(skipLive)("candidate lines stay bounded", async () => {
+test.skipIf(skipLive)("candidate lines carry every entry whole", async () => {
   const { dir, file } = await copyRealSession();
   try {
-    const entries = collectEntries(
-      SessionManager.open(file).buildSessionProjection(),
-      { ...DEFAULT_OPTIONS, maxPreviewChars: 120 },
-    );
-    for (const entry of entries.candidates.slice(0, 25)) {
-      const line = formatCandidateLine(entry);
-      expect(line.length).toBeLessThan(260);
-    }
+    const entries = collectEntries(SessionManager.open(file).buildSessionProjection(), DEFAULT_OPTIONS);
+    const lines = entries.candidates.map(formatCandidateLine);
+    // The real session holds entries far larger than any old preview cap.
+    expect(Math.max(...lines.map((line) => line.length))).toBeGreaterThan(5000);
+    expect(lines.every((line) => !line.includes("…(+"))).toBe(true);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

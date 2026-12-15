@@ -19,7 +19,6 @@ test("parseConfig validates fields and reports warnings", () => {
     {
       enabled: false,
       preserveUserMessages: false,
-      maxPreviewChars: 500,
       maxOutputTokens: 4096,
       model: "magpie/chainreactors/deepseek-flash",
       thinkingLevel: "high",
@@ -30,7 +29,6 @@ test("parseConfig validates fields and reports warnings", () => {
   expect(config).toEqual({
     enabled: false,
     preserveUserMessages: false,
-    maxPreviewChars: 500,
     maxOutputTokens: 4096,
     model: { provider: "magpie", id: "chainreactors/deepseek-flash" },
     thinkingLevel: "high",
@@ -40,11 +38,11 @@ test("parseConfig validates fields and reports warnings", () => {
 
   const bad: string[] = [];
   const fallback = parseConfig(
-    { maxPreviewChars: -1, thinkingLevel: "turbo", model: { provider: "" }, promptTemplate: " " },
+    { thinkingLevel: "turbo", model: { provider: "" }, promptTemplate: " " },
     (message) => bad.push(message),
   );
   expect(fallback).toEqual(DEFAULT_CONFIG);
-  expect(bad.length).toBe(4);
+  expect(bad.length).toBe(3);
 });
 
 test("global and project config files merge with project winning", async () => {

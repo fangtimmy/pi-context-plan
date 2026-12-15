@@ -8,13 +8,10 @@ export type AgentMessage = ProjectedEntry["messages"][number];
 export interface ContextPlanOptions {
   /** Keep every human user message regardless of the model's selection. */
   preserveUserMessages: boolean;
-  /** Maximum characters of each entry shown to the planning model. */
-  maxPreviewChars: number;
 }
 
 export const DEFAULT_OPTIONS: ContextPlanOptions = {
   preserveUserMessages: true,
-  maxPreviewChars: 2000,
 };
 
 export interface EntryView {
@@ -51,6 +48,8 @@ export interface ResolvedPlan {
   kept: Map<string, PlanItem>;
   summary: string;
   tokens: number;
+  /** Estimated cost of the handoff summary itself; it shares the budget with kept entries. */
+  summaryTokens: number;
   earliestKeptId?: string;
 }
 
@@ -98,12 +97,10 @@ function blockText(block: LooseBlock): string {
   return "";
 }
 
-function truncate(text: string, maxChars: number): string {
-  if (text.length <= maxChars) return text;
-  return `${text.slice(0, maxChars)}…(+${text.length - maxChars} chars)`;
-}
-
-function renderMessage(message: AgentMessage, maxChars: number): string {
+// Entries are rendered whole. The planner sees exactly what the next model would
+// see, so its per-entry token estimate matches what it reads and no truncation
+// policy has to be explained to it.
+function renderMessage(message: AgentMessage): string {
   const loose = asMessage(message);
   const role = typeof loose.role === "string" ? loose.role : "unknown";
 
@@ -115,11 +112,10 @@ function renderMessage(message: AgentMessage, maxChars: number): string {
         if (block.text.trim()) parts.push(block.text);
       } else if (block.type === "toolCall") {
         const name = typeof block.name === "string" ? block.name : "tool";
-        const args = JSON.stringify(block.arguments ?? {});
-        parts.push(`[tool_call ${name}(${truncate(args, 300)})]`);
+        parts.push(`[tool_call ${name}(${JSON.stringify(block.arguments ?? {})})]`);
       }
     }
-    return truncate(parts.join("\n"), maxChars);
+    return parts.join("\n");
   }
 
   if (role === "toolResult") {
@@ -128,7 +124,7 @@ function renderMessage(message: AgentMessage, maxChars: number): string {
       .map(blockText)
       .filter((text) => text.length > 0)
       .join("\n");
-    return `[tool_result ${toolName}] ${truncate(body, maxChars)}`;
+    return `[tool_result ${toolName}] ${body}`;
   }
 
   if (role === "custom") {
@@ -137,21 +133,21 @@ function renderMessage(message: AgentMessage, maxChars: number): string {
       .map((block) => (block.type === "image" ? "[image]" : blockText(block)))
       .filter((text) => text.length > 0)
       .join("\n");
-    return truncate(`[custom ${customType}] ${body}`, maxChars);
+    return `[custom ${customType}] ${body}`;
   }
 
   if (role === "bashExecution") {
     const command = typeof loose.command === "string" ? loose.command : "";
     const output = typeof loose.output === "string" ? loose.output : "";
     const exitCode = typeof loose.exitCode === "number" ? loose.exitCode : "?";
-    return truncate(`[bash exit=${exitCode}] ${command}\n${output}`, maxChars);
+    return `[bash exit=${exitCode}] ${command}\n${output}`;
   }
 
   const body = contentBlocks(message)
     .map((block) => (block.type === "image" ? "[image]" : blockText(block)))
     .filter((text) => text.length > 0)
     .join("\n");
-  return truncate(body, maxChars);
+  return body;
 }
 
 function toolCallIdsOf(message: AgentMessage): string[] {
@@ -167,6 +163,10 @@ function entryTokens(messages: AgentMessage[]): number {
     total += estimateTokens(message as Parameters<typeof estimateTokens>[0]);
   }
   return total;
+}
+
+function textTokens(text: string): number {
+  return estimateTokens({ role: "user", content: [{ type: "text", text }] } as Parameters<typeof estimateTokens>[0]);
 }
 
 const EDITABLE_ROLES = new Set(["user", "assistant", "toolResult", "custom"]);
@@ -210,7 +210,7 @@ export function collectEntries(
       role,
       messages: projected.messages,
       tokens: entryTokens(projected.messages),
-      preview: renderMessage(onlyMessage, options.maxPreviewChars),
+      preview: renderMessage(onlyMessage),
       toolCallIds,
       hasToolCalls: toolCallIds.length > 0,
       protected: protectedEntry,
@@ -232,6 +232,50 @@ export function formatCandidateLine(entry: EntryView): string {
 }
 
 export const SUBMIT_PLAN_TOOL_NAME = "submit_compaction_plan";
+
+export const PLANNER_SYSTEM_PROMPT = `You compact the context of a Pi coding-agent session: you decide which session entries survive verbatim and you write the handoff summary for the entries you drop.
+
+Never continue the task, never answer a question from the session, and never describe the compaction itself. Your only output is one ${SUBMIT_PLAN_TOOL_NAME} tool call.`;
+
+export const CHECKPOINT_PREAMBLE =
+  "This is an automatically generated checkpoint condensing an earlier span of this conversation. Treat it as established background and build on it without restating it. Continue the task from the messages that follow without acknowledging this checkpoint.";
+
+const SUMMARY_TAGS = ["summary", "compacted-summary"] as const;
+
+/**
+ * Reduce a stored summary to its bare body.
+ *
+ * Pi wraps whatever a compaction entry stores in its own <summary> tags when it
+ * projects the entry, so anything we write or read has to be tag-free. Earlier
+ * versions of this extension stored a log line plus their own <summary> wrapper,
+ * and those entries are still in existing session files, so this also strips that
+ * legacy shape. A closing tag the planning model wrote itself would end Pi's
+ * wrapper early, so it is neutralized rather than dropped.
+ */
+export function normalizeSummary(raw: string): string {
+  let text = raw.trim();
+  for (let changed = true; changed; ) {
+    changed = false;
+    if (text.startsWith(CHECKPOINT_PREAMBLE)) {
+      text = text.slice(CHECKPOINT_PREAMBLE.length).trim();
+      changed = true;
+    }
+    if (text.startsWith("Session log:")) {
+      const blank = text.indexOf("\n\n");
+      text = (blank === -1 ? "" : text.slice(blank + 2)).trim();
+      changed = true;
+    }
+    for (const tag of SUMMARY_TAGS) {
+      const open = `<${tag}>`;
+      const close = `</${tag}>`;
+      if (text.startsWith(open) && text.endsWith(close)) {
+        text = text.slice(open.length, text.length - close.length).trim();
+        changed = true;
+      }
+    }
+  }
+  return text.replace(/<\/summary>/g, "[/summary]").replace(/<\/compacted-summary>/g, "[/compacted-summary]");
+}
 
 export const SUBMIT_PLAN_TOOL: Tool = {
   name: SUBMIT_PLAN_TOOL_NAME,
@@ -281,11 +325,10 @@ export function buildPlanPrompt(input: PromptInput): string {
   const lines = entries.candidates.map(formatCandidateLine).join("\n");
   const protectedNote =
     entries.protectedEntries.length > 0
-      ? `All user messages (${entries.protectedEntries.length}) are protected: they are kept automatically, cannot be dropped or rewritten, and are not listed below.`
+      ? `All ${entries.protectedEntries.length} user messages are protected: they are kept automatically, cannot be dropped or rewritten, and are not listed below.`
       : "";
-  const previousSummary = entries.previousSummary
-    ? `<previous_summary>\n${entries.previousSummary}\n</previous_summary>`
-    : "(none)";
+  const previous = entries.previousSummary ? normalizeSummary(entries.previousSummary) : "";
+  const previousSummary = previous ? `<previous-summary>\n${previous}\n</previous-summary>` : "(none)";
   const variables: Record<string, string> = {
     sessionLog,
     protectedCount: String(entries.protectedEntries.length),
@@ -436,7 +479,14 @@ export function validatePlan(
     units.set(root, unit);
   }
   const protectedTokens = entries.protectedEntries.reduce((sum, entry) => sum + entry.tokens, 0);
-  const limit = Math.max(0, budgetTokens);
+  // The summary lands in the next context on top of the kept entries, so it is
+  // part of the budget rather than a free addition. A summary that cannot fit
+  // even alone is rejected instead of silently pushed over budget.
+  const summaryTokens = textTokens(plan.summary);
+  if (summaryTokens > budgetTokens) {
+    throw new Error(`summary needs ~${summaryTokens} tokens but the budget is ${budgetTokens}`);
+  }
+  const limit = Math.max(0, budgetTokens - summaryTokens);
   const effectiveLimit = Math.max(limit, protectedTokens);
   let total = [...kept.keys()].reduce((sum, id) => {
     const entry = entries.all.find((candidate) => candidate.id === id);
@@ -467,6 +517,7 @@ export function validatePlan(
     kept: new Map(orderedItems.map((item) => [item.id, item])),
     summary: plan.summary,
     tokens: total,
+    summaryTokens,
   };
   if (earliestKeptId !== undefined) resolved.earliestKeptId = earliestKeptId;
   return resolved;
@@ -530,8 +581,9 @@ export function buildEdits(entries: CollectedEntries, resolved: ResolvedPlan): E
 }
 
 export function formatCompactionSummary(summary: string, sessionFile?: string): string {
+  const body = normalizeSummary(summary);
   const logLine = sessionFile
-    ? `Session log: ${sessionFile}\nEntry ids in this context are permanent session entry ids (for example [c3d4e5f6]); use them to look up dropped details in the log when needed.`
+    ? `Session log: ${sessionFile}. Entry ids such as [c3d4e5f6] in the context below are permanent session entry ids; search this file to recover details that were dropped.`
     : "Session log: unavailable (ephemeral session).";
-  return `${logLine}\n\n<summary>\n${summary}\n</summary>`;
+  return `${CHECKPOINT_PREAMBLE}\n\n${logLine}\n\n${body}`;
 }

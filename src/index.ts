@@ -13,6 +13,7 @@ import {
   extractSubmitPlanArgs,
   formatCompactionSummary,
   parsePlanArguments,
+  PLANNER_SYSTEM_PROMPT,
   SUBMIT_PLAN_TOOL,
   validatePlan,
   type CollectedEntries,
@@ -79,7 +80,6 @@ export default function contextPlanExtension(pi: ExtensionAPI): void {
     const projection = ctx.sessionManager.buildSessionProjection();
     const entries = collectEntries(projection, {
       preserveUserMessages: config.preserveUserMessages,
-      maxPreviewChars: config.maxPreviewChars,
     });
     if (entries.candidates.length === 0) return;
 
@@ -103,6 +103,7 @@ export default function contextPlanExtension(pi: ExtensionAPI): void {
       const stream = ctx.modelRegistry.streamSimple(
         model,
         {
+          systemPrompt: PLANNER_SYSTEM_PROMPT,
           messages: [
             {
               role: "user",
@@ -171,6 +172,14 @@ export default function contextPlanExtension(pi: ExtensionAPI): void {
     }
 
     const edits = buildEdits(entries, resolved);
+    const nextTokens = resolved.tokens + resolved.summaryTokens;
+    if (nextTokens >= event.preparation.tokensBefore) {
+      notify(
+        ctx,
+        `context-plan: plan keeps ~${nextTokens} tokens of ${event.preparation.tokensBefore}; compaction may not free context`,
+        "warning",
+      );
+    }
     let lastEditId: string | undefined;
     for (const edit of edits) {
       lastEditId = manager.appendContextEdit(edit.targetId, edit.replacement);
@@ -192,6 +201,7 @@ export default function contextPlanExtension(pi: ExtensionAPI): void {
           planSource,
           items: [...resolved.kept.values()],
           keptTokens: resolved.tokens,
+          summaryTokens: resolved.summaryTokens,
         },
       },
     };
