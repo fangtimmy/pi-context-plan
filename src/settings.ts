@@ -8,6 +8,7 @@ import {
   type SettingItem,
 } from "@earendil-works/pi-tui";
 import {
+  DEFAULT_CONFIG,
   DEFAULT_PROMPT_TEMPLATE,
   DEFAULT_SYSTEM_PROMPT,
   THINKING_LEVELS,
@@ -25,7 +26,6 @@ export const SETTINGS_COMMAND = "context-plan";
 
 const SESSION_MODEL_VALUE = "__session_model__";
 
-const OUTPUT_CHOICES = ["2048", "4096", "8192", "16384", "32768"];
 
 function modelKey(model: ModelRef): string {
   return `${model.provider}/${model.id}`;
@@ -39,11 +39,6 @@ function parseModelKey(key: string): ModelRef | undefined {
   const slash = key.indexOf("/");
   if (slash <= 0 || slash === key.length - 1) return undefined;
   return { provider: key.slice(0, slash), id: key.slice(slash + 1) };
-}
-
-function withCurrentChoice(choices: string[], current: number | string): string[] {
-  const text = String(current);
-  return choices.includes(text) ? choices : [text, ...choices].sort((a, b) => Number(a) - Number(b));
 }
 
 function buildModelSubmenu(
@@ -106,7 +101,7 @@ interface OverlayState {
 }
 
 interface OverlayResult {
-  reason: "close" | "edit-prompt" | "edit-system";
+  reason: "close" | "edit-prompt" | "edit-system" | "edit-preamble";
 }
 
 async function openSettingsOverlay(
@@ -155,13 +150,6 @@ async function openSettingsOverlay(
         values: ["true", "false"],
       },
       {
-        id: "maxOutputTokens",
-        label: "Max output tokens",
-        description: "Output token cap for the planning request (clamped to the model limit).",
-        currentValue: String(state.config.maxOutputTokens),
-        values: withCurrentChoice(OUTPUT_CHOICES, state.config.maxOutputTokens),
-      },
-      {
         id: "promptTemplate",
         label: "Prompt template",
         description:
@@ -173,6 +161,13 @@ async function openSettingsOverlay(
         id: "systemPrompt",
         label: "System prompt",
         description: "Enter to edit. Sent with the planning request; leave empty to send none.",
+        currentValue: "edit...",
+        values: ["edit..."],
+      },
+      {
+        id: "summaryPreamble",
+        label: "Checkpoint preamble",
+        description: "Text stored ahead of the summary so the next model treats it as background. Enter to edit.",
         currentValue: "edit...",
         values: ["edit..."],
       },
@@ -196,7 +191,6 @@ async function openSettingsOverlay(
       settingsList.updateValue("model", modelDisplay(state.config.model));
       settingsList.updateValue("thinkingLevel", state.config.thinkingLevel);
       settingsList.updateValue("preserveUserMessages", String(state.config.preserveUserMessages));
-      settingsList.updateValue("maxOutputTokens", String(state.config.maxOutputTokens));
       settingsList.updateValue("enabled", String(state.config.enabled));
       note.setText(noteText());
       container.invalidate();
@@ -237,12 +231,6 @@ async function openSettingsOverlay(
           case "preserveUserMessages":
             save({ preserveUserMessages: newValue === "true" });
             break;
-          case "maxOutputTokens": {
-            const value = Number.parseInt(newValue, 10);
-            if (Number.isFinite(value) && value >= 128) save({ maxOutputTokens: value });
-            refreshValues();
-            break;
-          }
           case "enabled":
             save({ enabled: newValue === "true" });
             break;
@@ -251,6 +239,9 @@ async function openSettingsOverlay(
             return;
           case "systemPrompt":
             done({ reason: "edit-system" });
+            return;
+          case "summaryPreamble":
+            done({ reason: "edit-preamble" });
             return;
         }
         tui.requestRender();
@@ -296,13 +287,19 @@ export function formatConfigSummary(cwd: string, agentDir: string): string {
     `model: ${config.model ? `${config.model.provider}/${config.model.id}` : "(session model)"}`,
     `thinking level: ${config.thinkingLevel}`,
     `preserve user messages: ${config.preserveUserMessages}`,
-    `max output tokens: ${config.maxOutputTokens}`,
     `prompt template: ${config.promptTemplate === DEFAULT_PROMPT_TEMPLATE ? "default" : `custom (${config.promptTemplate.length} chars)`}`,
     `system prompt: ${
       config.systemPrompt === DEFAULT_SYSTEM_PROMPT
         ? "default"
         : config.systemPrompt.trim()
           ? `custom (${config.systemPrompt.length} chars)`
+          : "none"
+    }`,
+    `checkpoint preamble: ${
+      config.summaryPreamble === DEFAULT_CONFIG.summaryPreamble
+        ? "default"
+        : config.summaryPreamble.trim()
+          ? `custom (${config.summaryPreamble.length} chars)`
           : "none"
     }`,
     `global config: ${paths.global}`,
@@ -313,7 +310,7 @@ export function formatConfigSummary(cwd: string, agentDir: string): string {
 
 export function registerSettingsCommand(pi: ExtensionAPI): void {
   pi.registerCommand(SETTINGS_COMMAND, {
-    description: "Configure pi-context-plan (model, thinking level, prompt template, protection)",
+    description: "Configure pi-context-plan (model, thinking, prompts, protection)",
     handler: async (args, ctx) => {
       const agentDir = getAgentDir();
       if (args.trim() === "status" || ctx.mode !== "tui" || !ctx.hasUI) {
@@ -328,6 +325,22 @@ export function registerSettingsCommand(pi: ExtensionAPI): void {
         scope = nextScope;
         if (result.reason === "close") break;
         const current = loadScopedConfig(scope, ctx.cwd, agentDir);
+        if (result.reason === "edit-system") {
+          const edited = await ctx.ui.editor("Planner system prompt (empty to send none)", current.systemPrompt);
+          if (edited !== undefined) {
+            updateScopeConfig(scope, ctx.cwd, agentDir, { systemPrompt: edited });
+            ctx.ui.notify(edited.trim() ? "Saved planner system prompt." : "Planner system prompt disabled.", "info");
+          }
+          continue;
+        }
+        if (result.reason === "edit-preamble") {
+          const edited = await ctx.ui.editor("Checkpoint preamble (empty to disable)", current.summaryPreamble);
+          if (edited !== undefined) {
+            updateScopeConfig(scope, ctx.cwd, agentDir, { summaryPreamble: edited });
+            ctx.ui.notify(edited.trim() ? "Saved checkpoint preamble." : "Checkpoint preamble disabled.", "info");
+          }
+          continue;
+        }
         if (result.reason === "edit-prompt") {
           const edited = await ctx.ui.editor("Compaction prompt template", current.promptTemplate);
           if (edited !== undefined) {
@@ -339,11 +352,6 @@ export function registerSettingsCommand(pi: ExtensionAPI): void {
             ctx.ui.notify("Saved compaction prompt template.", "info");
           }
           continue;
-        }
-        const edited = await ctx.ui.editor("Planner system prompt (empty to disable)", current.systemPrompt);
-        if (edited !== undefined) {
-          updateScopeConfig(scope, ctx.cwd, agentDir, { systemPrompt: edited });
-          ctx.ui.notify(edited.trim() ? "Saved planner system prompt." : "Planner system prompt disabled.", "info");
         }
       }
     },

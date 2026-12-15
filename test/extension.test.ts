@@ -98,7 +98,6 @@ test.skipIf(skipReal)("compaction uses configured model, thinking level, prompt 
     updateScopeConfig("global", cwd, agentDir, {
       model: { provider: "fake", id: "planner-model" },
       thinkingLevel: "high",
-      maxOutputTokens: 1234,
       promptTemplate:
         "CUSTOM session={{sessionLog}} tool={{toolName}} protected={{protectedCount}}\n{{protectedNote}}\nprev={{previousSummary}}\n{{candidates}}",
     });
@@ -136,7 +135,7 @@ test.skipIf(skipReal)("compaction uses configured model, thinking level, prompt 
     expect(call.model).toBe(harness.plannerModel);
     const streamOptions = call.options as { reasoning?: string; maxTokens: number; toolChoice: string };
     expect(streamOptions.reasoning).toBe("high");
-    expect(streamOptions.maxTokens).toBe(1234);
+    expect(streamOptions.maxTokens).toBeUndefined();
     expect(streamOptions.toolChoice).toBe("auto");
     const context = call.context as { tools: Array<{ name: string }>; messages: Array<{ content: Array<{ text: string }> }> };
     expect(context.tools.map((tool) => tool.name)).toEqual([SUBMIT_PLAN_TOOL_NAME]);

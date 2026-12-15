@@ -22,9 +22,9 @@ Run `/context-plan` in the TUI to configure:
 - **Compaction model** — any available model, or the session model
 - **Thinking level** — `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`
 - **Preserve user messages** — keep every user message (default on)
-- **Max output tokens**
 - **Prompt template** — multiline editor
 - **System prompt** — multiline editor; empty sends no system prompt at all
+- **Checkpoint preamble** — multiline editor; text stored ahead of the summary
 - **Enabled**
 
 `/context-plan status` prints the effective configuration and config paths.
@@ -43,9 +43,9 @@ Example:
   "model": { "provider": "magpie", "id": "deepseek/deepseek-flash" },
   "thinkingLevel": "low",
   "preserveUserMessages": true,
-  "maxOutputTokens": 8192,
   "promptTemplate": "...",
-  "systemPrompt": "..."
+  "systemPrompt": "...",
+  "summaryPreamble": "..."
 }
 ```
 

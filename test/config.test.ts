@@ -19,22 +19,22 @@ test("config parsing keeps valid fields and falls back on invalid ones", async (
     {
       enabled: false,
       preserveUserMessages: false,
-      maxOutputTokens: 4096,
       model: "magpie/chainreactors/deepseek-flash",
       thinkingLevel: "high",
       promptTemplate: "custom",
       systemPrompt: "custom system",
+      summaryPreamble: "custom preamble",
     },
     (message) => warnings.push(message),
   );
   expect(config).toEqual({
     enabled: false,
     preserveUserMessages: false,
-    maxOutputTokens: 4096,
     model: { provider: "magpie", id: "chainreactors/deepseek-flash" },
     thinkingLevel: "high",
     promptTemplate: "custom",
     systemPrompt: "custom system",
+    summaryPreamble: "custom preamble",
   });
   expect(warnings).toEqual([]);
 

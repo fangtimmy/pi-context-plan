@@ -83,11 +83,6 @@ export default function contextPlanExtension(pi: ExtensionAPI): void {
       ...(sessionFile ? { sessionFile } : {}),
     });
 
-    const maxTokens =
-      typeof model.maxTokens === "number" && model.maxTokens > 0
-        ? Math.min(config.maxOutputTokens, model.maxTokens)
-        : config.maxOutputTokens;
-
     const messages: Message[] = [
       { role: "user", content: [{ type: "text", text: prompt }], timestamp: Date.now() },
     ];
@@ -108,7 +103,6 @@ export default function contextPlanExtension(pi: ExtensionAPI): void {
               tools: [SUBMIT_PLAN_TOOL],
             },
             {
-              maxTokens,
               signal: event.signal,
               cacheRetention: "none",
               sessionId: uuidv7(),
@@ -183,7 +177,7 @@ export default function contextPlanExtension(pi: ExtensionAPI): void {
 
     return {
       compaction: {
-        summary: formatCompactionSummary(resolved.summary, sessionFile),
+        summary: formatCompactionSummary(resolved.summary, sessionFile, config.summaryPreamble),
         firstKeptEntryId,
         tokensBefore: event.preparation.tokensBefore,
         ...(usage ? { usage } : {}),

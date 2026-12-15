@@ -518,10 +518,15 @@ export function buildEdits(entries: CollectedEntries, resolved: ResolvedPlan): E
   return edits;
 }
 
-export function formatCompactionSummary(summary: string, sessionFile?: string): string {
+export function formatCompactionSummary(
+  summary: string,
+  sessionFile?: string,
+  preamble: string = CHECKPOINT_PREAMBLE,
+): string {
   const body = normalizeSummary(summary);
   const logLine = sessionFile
     ? `Session log: ${sessionFile}. Entry ids such as [c3d4e5f6] in the context below are permanent session entry ids; search this file to recover details that were dropped.`
     : "Session log: unavailable (ephemeral session).";
-  return `${CHECKPOINT_PREAMBLE}\n\n${logLine}\n\n${body}`;
+  const head = preamble.trim();
+  return `${head ? `${head}\n\n` : ""}${logLine}\n\n${body}`;
 }

@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { CHECKPOINT_PREAMBLE } from "./plan.ts";
 
 export const CONFIG_FILENAME = "pi-context-plan.json";
 
@@ -22,11 +23,11 @@ export interface ModelRef {
 export interface ContextPlanConfig {
   enabled: boolean;
   preserveUserMessages: boolean;
-  maxOutputTokens: number;
   model: ModelRef | null;
   thinkingLevel: PlanThinkingLevel;
   promptTemplate: string;
   systemPrompt: string;
+  summaryPreamble: string;
 }
 
 export type ConfigScope = "global" | "project";
@@ -70,11 +71,11 @@ Call {{toolName}} once with the ids and the summary. No plain-text answer.`;
 export const DEFAULT_CONFIG: ContextPlanConfig = {
   enabled: true,
   preserveUserMessages: true,
-  maxOutputTokens: 8192,
   model: null,
   thinkingLevel: "low",
   promptTemplate: DEFAULT_PROMPT_TEMPLATE,
   systemPrompt: DEFAULT_SYSTEM_PROMPT,
+  summaryPreamble: CHECKPOINT_PREAMBLE,
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -101,13 +102,6 @@ function parseThinkingLevel(value: unknown): PlanThinkingLevel | undefined {
     : undefined;
 }
 
-function parsePositiveInt(value: unknown, min: number, max: number): number | undefined {
-  if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) {
-    return undefined;
-  }
-  return value;
-}
-
 export function parseConfig(raw: unknown, warn?: (message: string) => void): ContextPlanConfig {
   const config: ContextPlanConfig = { ...DEFAULT_CONFIG };
   if (raw === undefined) return config;
@@ -121,12 +115,6 @@ export function parseConfig(raw: unknown, warn?: (message: string) => void): Con
   if (typeof raw.preserveUserMessages === "boolean") config.preserveUserMessages = raw.preserveUserMessages;
   else if (raw.preserveUserMessages !== undefined) {
     warn?.("pi-context-plan.preserveUserMessages must be a boolean.");
-  }
-
-  if (raw.maxOutputTokens !== undefined) {
-    const value = parsePositiveInt(raw.maxOutputTokens, 128, 1_000_000);
-    if (value !== undefined) config.maxOutputTokens = value;
-    else warn?.("pi-context-plan.maxOutputTokens must be an integer between 128 and 1000000.");
   }
 
   if (raw.model !== undefined) {
@@ -152,6 +140,11 @@ export function parseConfig(raw: unknown, warn?: (message: string) => void): Con
   if (raw.systemPrompt !== undefined) {
     if (typeof raw.systemPrompt === "string") config.systemPrompt = raw.systemPrompt;
     else warn?.("pi-context-plan.systemPrompt must be a string (empty disables it).");
+  }
+
+  if (raw.summaryPreamble !== undefined) {
+    if (typeof raw.summaryPreamble === "string") config.summaryPreamble = raw.summaryPreamble;
+    else warn?.("pi-context-plan.summaryPreamble must be a string (empty disables it).");
   }
 
   return config;
@@ -203,11 +196,11 @@ export function loadConfig(
 export type ConfigPatch = Partial<{
   enabled: boolean;
   preserveUserMessages: boolean;
-  maxOutputTokens: number;
   model: ModelRef | null;
   thinkingLevel: PlanThinkingLevel;
   promptTemplate: string;
   systemPrompt: string;
+  summaryPreamble: string;
 }>;
 
 export function updateScopeConfig(
