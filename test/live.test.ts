@@ -21,7 +21,10 @@ import { copyRealSession, messageText, REAL_SESSION } from "./helpers.ts";
 const MODELS_JSON = process.env.PI_CONTEXT_PLAN_MODELS ?? join(homedir(), ".pi", "agent", "models.json");
 const CLI = resolve("node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js");
 const EXTENSION = resolve("src/index.ts");
-const skipLive = !existsSync(REAL_SESSION) || !existsSync(MODELS_JSON);
+const skipFixture = !existsSync(REAL_SESSION);
+// The end-to-end run costs a real provider call over a ~120k token prompt and takes
+// about a minute, so it is opt-in: PI_CONTEXT_PLAN_LIVE=1 bun test.
+const skipLive = !skipFixture && process.env.PI_CONTEXT_PLAN_LIVE === "1" && existsSync(MODELS_JSON) ? false : true;
 
 test.skipIf(skipLive)(
   "real Pi run on the real session: automatic compaction uses a real model plan",
@@ -232,7 +235,7 @@ test.skipIf(skipLive)(
   180_000,
 );
 
-test.skipIf(skipLive)("candidate lines carry every entry whole", async () => {
+test.skipIf(skipFixture)("candidate lines carry every entry whole", async () => {
   const { dir, file } = await copyRealSession();
   try {
     const entries = collectEntries(SessionManager.open(file).buildSessionProjection(), DEFAULT_OPTIONS);

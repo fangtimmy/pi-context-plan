@@ -24,6 +24,7 @@ Run `/context-plan` in the TUI to configure:
 - **Preserve user messages** — keep every user message (default on)
 - **Max output tokens**
 - **Prompt template** — multiline editor
+- **System prompt** — multiline editor; empty sends no system prompt at all
 - **Enabled**
 
 `/context-plan status` prints the effective configuration and config paths.
@@ -43,7 +44,8 @@ Example:
   "thinkingLevel": "low",
   "preserveUserMessages": true,
   "maxOutputTokens": 8192,
-  "promptTemplate": "..."
+  "promptTemplate": "...",
+  "systemPrompt": "..."
 }
 ```
 
@@ -56,7 +58,7 @@ Setting a value back to its default removes it from that scope's file.
 | `{{sessionLog}}` | Absolute session JSONL path, or an ephemeral-session note |
 | `{{protectedCount}}` | Number of protected user messages |
 | `{{protectedNote}}` | Sentence describing protected messages (empty when none) |
-| `{{budgetTokens}}` | Planning budget from Pi's effective `keepRecentTokens` |
+| `{{budgetTokens}}` | Post-compaction target from Pi's effective `keepRecentTokens` (a target, not a quota) |
 | `{{previousSummary}}` | Previous compaction summary, or `(none)` |
 | `{{candidates}}` | Candidate lines with `[entryId]`, role, token estimate, preview |
 | `{{toolName}}` | Output tool name (`submit_compaction_plan`) |

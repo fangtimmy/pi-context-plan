@@ -13,7 +13,6 @@ import {
   extractSubmitPlanArgs,
   formatCompactionSummary,
   parsePlanArguments,
-  PLANNER_SYSTEM_PROMPT,
   SUBMIT_PLAN_TOOL,
   validatePlan,
   type CollectedEntries,
@@ -103,7 +102,7 @@ export default function contextPlanExtension(pi: ExtensionAPI): void {
       const stream = ctx.modelRegistry.streamSimple(
         model,
         {
-          systemPrompt: PLANNER_SYSTEM_PROMPT,
+          ...(config.systemPrompt.trim() ? { systemPrompt: config.systemPrompt } : {}),
           messages: [
             {
               role: "user",

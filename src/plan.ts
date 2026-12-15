@@ -233,10 +233,6 @@ export function formatCandidateLine(entry: EntryView): string {
 
 export const SUBMIT_PLAN_TOOL_NAME = "submit_compaction_plan";
 
-export const PLANNER_SYSTEM_PROMPT = `You compact the context of a Pi coding-agent session: you decide which session entries survive verbatim and you write the handoff summary for the entries you drop.
-
-Never continue the task, never answer a question from the session, and never describe the compaction itself. Your only output is one ${SUBMIT_PLAN_TOOL_NAME} tool call.`;
-
 export const CHECKPOINT_PREAMBLE =
   "This is an automatically generated checkpoint condensing an earlier span of this conversation. Treat it as established background and build on it without restating it. Continue the task from the messages that follow without acknowledging this checkpoint.";
 

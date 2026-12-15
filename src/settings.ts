@@ -9,6 +9,7 @@ import {
 } from "@earendil-works/pi-tui";
 import {
   DEFAULT_PROMPT_TEMPLATE,
+  DEFAULT_SYSTEM_PROMPT,
   THINKING_LEVELS,
   configPaths,
   loadConfig,
@@ -105,7 +106,7 @@ interface OverlayState {
 }
 
 interface OverlayResult {
-  reason: "close" | "edit-prompt";
+  reason: "close" | "edit-prompt" | "edit-system";
 }
 
 async function openSettingsOverlay(
@@ -165,6 +166,13 @@ async function openSettingsOverlay(
         label: "Prompt template",
         description:
           "Enter to edit in the multiline editor. Placeholders: {{sessionLog}}, {{budgetTokens}}, {{protectedNote}}, {{previousSummary}}, {{candidates}}, {{toolName}}.",
+        currentValue: "edit...",
+        values: ["edit..."],
+      },
+      {
+        id: "systemPrompt",
+        label: "System prompt",
+        description: "Enter to edit. Sent with the planning request; leave empty to send none.",
         currentValue: "edit...",
         values: ["edit..."],
       },
@@ -241,6 +249,9 @@ async function openSettingsOverlay(
           case "promptTemplate":
             done({ reason: "edit-prompt" });
             return;
+          case "systemPrompt":
+            done({ reason: "edit-system" });
+            return;
         }
         tui.requestRender();
       },
@@ -287,6 +298,13 @@ export function formatConfigSummary(cwd: string, agentDir: string): string {
     `preserve user messages: ${config.preserveUserMessages}`,
     `max output tokens: ${config.maxOutputTokens}`,
     `prompt template: ${config.promptTemplate === DEFAULT_PROMPT_TEMPLATE ? "default" : `custom (${config.promptTemplate.length} chars)`}`,
+    `system prompt: ${
+      config.systemPrompt === DEFAULT_SYSTEM_PROMPT
+        ? "default"
+        : config.systemPrompt.trim()
+          ? `custom (${config.systemPrompt.length} chars)`
+          : "none"
+    }`,
     `global config: ${paths.global}`,
     `project config: ${paths.project}`,
   ];
@@ -308,16 +326,24 @@ export function registerSettingsCommand(pi: ExtensionAPI): void {
       for (;;) {
         const { result, scope: nextScope } = await openSettingsOverlay(ctx, scope);
         scope = nextScope;
-        if (result.reason !== "edit-prompt") break;
+        if (result.reason === "close") break;
         const current = loadScopedConfig(scope, ctx.cwd, agentDir);
-        const edited = await ctx.ui.editor("Compaction prompt template", current.promptTemplate);
-        if (edited !== undefined) {
-          if (!edited.trim()) {
-            ctx.ui.notify("Prompt template cannot be empty.", "warning");
-            continue;
+        if (result.reason === "edit-prompt") {
+          const edited = await ctx.ui.editor("Compaction prompt template", current.promptTemplate);
+          if (edited !== undefined) {
+            if (!edited.trim()) {
+              ctx.ui.notify("Prompt template cannot be empty.", "warning");
+              continue;
+            }
+            updateScopeConfig(scope, ctx.cwd, agentDir, { promptTemplate: edited });
+            ctx.ui.notify("Saved compaction prompt template.", "info");
           }
-          updateScopeConfig(scope, ctx.cwd, agentDir, { promptTemplate: edited });
-          ctx.ui.notify("Saved compaction prompt template.", "info");
+          continue;
+        }
+        const edited = await ctx.ui.editor("Planner system prompt (empty to disable)", current.systemPrompt);
+        if (edited !== undefined) {
+          updateScopeConfig(scope, ctx.cwd, agentDir, { systemPrompt: edited });
+          ctx.ui.notify(edited.trim() ? "Saved planner system prompt." : "Planner system prompt disabled.", "info");
         }
       }
     },

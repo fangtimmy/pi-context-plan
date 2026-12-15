@@ -26,19 +26,24 @@ export interface ContextPlanConfig {
   model: ModelRef | null;
   thinkingLevel: PlanThinkingLevel;
   promptTemplate: string;
+  systemPrompt: string;
 }
 
 export type ConfigScope = "global" | "project";
+
+export const DEFAULT_SYSTEM_PROMPT = `You compact the context of a Pi coding-agent session: you decide which session entries survive verbatim and you write the handoff summary for the entries you drop.
+
+Never continue the task, never answer a question from the session, and never describe the compaction itself. Your only output is one submit_compaction_plan tool call.`;
 
 // The candidates sit between the framing and the rules on purpose: the model
 // reads the data first and hits the hard constraints immediately before it
 // emits the tool call, which is where ids and conventions get violated. codex-rs,
 // opencode, and DeepSeek's harness all end their prompt with the directive.
 //
-// The summary stays at three sections because kept entries and the protected
-// user messages already carry intent, requirements, and file contents verbatim.
-// Summarizers that replace the whole history need sections for those; we only
-// need the seams of what was dropped.
+// The summary has no prescribed sections. Kept entries and the protected user
+// messages already carry intent, requirements, and file contents verbatim, so a
+// summary only has to cover the seams of what was dropped, and the model is a
+// better judge of how to shape that than a fixed outline is.
 export const DEFAULT_PROMPT_TEMPLATE = `Compact a Pi coding-agent session: keep the entries another model needs verbatim, and write a handoff for the rest.
 
 Session log: {{sessionLog}}
@@ -50,14 +55,15 @@ Candidate lines are \`[entryId] role (~tokens): content\`, with complete content
 {{candidates}}
 </candidates>
 
-Keep entries the next model would have to re-run a tool to recover: decisions with their reasons, failing output, contents of a file it will edit, and state no other kept entry states. Drop what a later result superseded, and what is cheap to recover.
+Keep what no tool can reproduce: reasoning, decisions and their reasons, findings, failing output, and state that nothing else in this context states. Drop what a file read or a command re-run would hand back. Never drop the entries that carry the task in flight; when two entries say the same thing, keep the newer one.
+
+The session aims to continue from about {{budgetTokens}} tokens. Going over is fine when it is the only way to keep something only this conversation knows.
 
 Rules:
 - Exact ids only; one unknown or duplicate id invalidates the plan.
 - "rewrite" replaces an entry's whole content — shrink verbose entries to the facts that matter. Never rewrite an assistant entry that contains tool calls; keep calls with their results.
-- Kept entries plus the summary must fit in {{budgetTokens}} tokens.
-- The summary fills only what the dropped entries carried. Do not restate kept content, do not mention compaction, no XML tags.
-- Summary sections, terse single-line bullets, omit empty ones: State, Decisions, Next.
+- The summary covers what the dropped entries carried, plus anything still true from a previous summary; newer entries win where they disagree.
+- Do not restate kept content, do not mention compaction, no XML tags. Structure the summary however reads clearest for the next model.
 
 Call {{toolName}} once with the ids and the summary. No plain-text answer.`;
 
@@ -68,6 +74,7 @@ export const DEFAULT_CONFIG: ContextPlanConfig = {
   model: null,
   thinkingLevel: "low",
   promptTemplate: DEFAULT_PROMPT_TEMPLATE,
+  systemPrompt: DEFAULT_SYSTEM_PROMPT,
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -142,6 +149,11 @@ export function parseConfig(raw: unknown, warn?: (message: string) => void): Con
     }
   }
 
+  if (raw.systemPrompt !== undefined) {
+    if (typeof raw.systemPrompt === "string") config.systemPrompt = raw.systemPrompt;
+    else warn?.("pi-context-plan.systemPrompt must be a string (empty disables it).");
+  }
+
   return config;
 }
 
@@ -195,6 +207,7 @@ export type ConfigPatch = Partial<{
   model: ModelRef | null;
   thinkingLevel: PlanThinkingLevel;
   promptTemplate: string;
+  systemPrompt: string;
 }>;
 
 export function updateScopeConfig(
