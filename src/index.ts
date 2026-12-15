@@ -1,4 +1,4 @@
-import { uuidv7, type Message } from "@earendil-works/pi-ai";
+import { uuidv7, type Usage } from "@earendil-works/pi-ai";
 import {
   estimateTokens,
   getAgentDir,
@@ -15,22 +15,34 @@ import {
   previousSummary,
   resolvePlan,
   SUBMIT_PLAN_TOOL,
+  type Plan,
 } from "./plan.ts";
 import { registerSettingsCommand } from "./settings.ts";
 
+function formatTokens(tokens: number): string {
+  return tokens >= 1000 ? `${Math.round(tokens / 100) / 10}k` : String(tokens);
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** One retry: a plan the tool schema accepts but the session rejects gets the exact reason back. */
 async function requestPlan(
   ctx: ExtensionContext,
   model: NonNullable<ExtensionContext["model"]>,
   config: ContextPlanConfig,
   prompt: string,
+  resolve: (raw: unknown) => Plan,
   signal: AbortSignal,
-) {
-  const messages: Message[] = [{ role: "user", content: prompt, timestamp: Date.now() }];
-  for (let attempt = 0; attempt < 2; attempt++) {
+): Promise<{ plan: Plan; usage?: Usage }> {
+  let problem = "";
+  for (let attempt = 1; attempt <= 2; attempt++) {
     signal.throwIfAborted();
+    const text = attempt === 1 ? prompt : `${prompt}\n\nYour previous plan was rejected: ${problem}\nCall ${SUBMIT_PLAN_TOOL.name} again with a corrected plan.`;
     const response = await ctx.modelRegistry.streamSimple(model, {
       ...(config.systemPrompt.trim() ? { systemPrompt: config.systemPrompt } : {}),
-      messages,
+      messages: [{ role: "user", content: text, timestamp: Date.now() }],
       tools: [SUBMIT_PLAN_TOOL],
     }, {
       signal,
@@ -40,15 +52,23 @@ async function requestPlan(
       ...(config.thinkingLevel === "off" ? {} : { reasoning: config.thinkingLevel }),
     }).result();
     signal.throwIfAborted();
+    // Provider failures are not something a second request can fix by rephrasing.
     if (response.stopReason === "error" || response.stopReason === "aborted") {
       throw new Error(response.errorMessage ?? `Planning request ${response.stopReason}`);
     }
     const call = response.content.find((block) => block.type === "toolCall" && block.name === SUBMIT_PLAN_TOOL.name);
-    if (call?.type === "toolCall") return { arguments: call.arguments, usage: response.usage };
-    messages.push({ ...response, content: response.content.filter((block) => block.type !== "thinking") });
-    messages.push({ role: "user", content: `Call ${SUBMIT_PLAN_TOOL.name} with the entries to keep and the handoff summary.`, timestamp: Date.now() });
+    if (call?.type !== "toolCall") {
+      problem = `did not call ${SUBMIT_PLAN_TOOL.name}`;
+    } else {
+      try {
+        return { plan: resolve(call.arguments), ...(response.usage ? { usage: response.usage } : {}) };
+      } catch (error) {
+        problem = messageOf(error);
+      }
+    }
+    if (attempt === 1) ctx.ui.notify(`context-plan: ${problem}; asking the planner to correct it`, "warning");
   }
-  throw new Error(`Model did not call ${SUBMIT_PLAN_TOOL.name}`);
+  throw new Error(problem);
 }
 
 export default function contextPlanExtension(pi: ExtensionAPI): void {
@@ -61,7 +81,7 @@ export default function contextPlanExtension(pi: ExtensionAPI): void {
     if (config.model) {
       const selected = ctx.modelRegistry.find(config.model.provider, config.model.id);
       if (selected) model = selected;
-      else warn(`Model ${config.model.provider}/${config.model.id} not found; using session model`);
+      else warn(`model ${config.model.provider}/${config.model.id} not found; using the session model`);
     }
     if (!model) return;
 
@@ -74,31 +94,40 @@ export default function contextPlanExtension(pi: ExtensionAPI): void {
     const projection = manager.buildSessionProjection();
     const entries = collectEntries(projection);
     if (!entries.length) return;
+    const fallback = (reason: string) => warn(
+      `context plan failed: ${reason}. Pi's default summarizer took over for ~${formatTokens(event.preparation.tokensBefore)} tokens`,
+    );
 
-    let result;
+    let prompt = buildPlanPrompt(entries, previousSummary(projection), config.promptTemplate, sessionFile);
+    if (event.customInstructions?.trim()) prompt += `\n\nAdditional instructions:\n${event.customInstructions}`;
+
+    let planned;
     try {
-      let prompt = buildPlanPrompt(entries, previousSummary(projection), config.promptTemplate, sessionFile);
-      if (event.customInstructions?.trim()) prompt += `\n\nAdditional instructions:\n${event.customInstructions}`;
-      const response = await requestPlan(ctx, model, config, prompt, event.signal);
-      const plan = resolvePlan(response.arguments, entries, config.preserveUserMessages);
-      const changes = buildEdits(entries, plan);
-      const summary = formatCompactionSummary(plan.summary, sessionFile, config.summaryPreamble);
-      const summaryTokens = estimateTokens({ role: "user", content: summary, timestamp: Date.now() });
-      result = { plan, changes, summary, summaryTokens, usage: response.usage };
+      planned = await requestPlan(
+        ctx,
+        model,
+        config,
+        prompt,
+        (raw) => resolvePlan(raw, entries, config.preserveUserMessages),
+        event.signal,
+      );
     } catch (error) {
       if (event.signal.aborted) throw error;
-      warn(`${error instanceof Error ? error.message : String(error)}; leaving compaction to Pi`);
+      fallback(messageOf(error));
       return;
     }
 
+    const { plan, usage } = planned;
+    const changes = buildEdits(entries, plan);
+    const summary = formatCompactionSummary(plan.summary, sessionFile, config.summaryPreamble);
+    const summaryTokens = estimateTokens({ role: "user", content: summary, timestamp: Date.now() });
     event.signal.throwIfAborted();
     if (manager.getLeafId() !== leafId) {
-      warn("Session changed while planning; leaving compaction to Pi");
+      fallback("the session changed while planning");
       return;
     }
-    const { plan, changes, summary, summaryTokens, usage } = result;
     if (changes.keptTokens + summaryTokens >= event.preparation.tokensBefore) {
-      warn("Plan may not free context; applying it without trimming");
+      warn(`plan keeps ~${formatTokens(changes.keptTokens + summaryTokens)} of ~${formatTokens(event.preparation.tokensBefore)} tokens; applying it without trimming`);
     }
     let lastEditId: string | undefined;
     for (const edit of changes.edits) lastEditId = manager.appendContextEdit(edit.targetId, edit.replacement);
@@ -109,7 +138,7 @@ export default function contextPlanExtension(pi: ExtensionAPI): void {
         summary,
         firstKeptEntryId,
         tokensBefore: event.preparation.tokensBefore,
-        usage,
+        ...(usage ? { usage } : {}),
         details: {
           contextPlanSummary: plan.summary,
           model: `${model.provider}/${model.id}`,

@@ -26,7 +26,19 @@ Original JSONL records are never deleted or overwritten. On subsequent compactio
 
 The previous summary's bare body is stored in compaction `details` and passed into the next planning call. The checkpoint preamble and session-log reference are added only to the displayed/model-facing summary.
 
-A prose-only response gets one retry. An unusable plan falls back to Pi's normal compaction. Plans are not automatically trimmed or capped; a plan that may not reduce context produces a warning. Edits and the compaction record are separate native appends, not a transaction.
+## Failure handling
+
+A plan is validated before anything is written. If the model replies without calling the tool, or calls it with unknown ids, duplicate ids, an illegal rewrite, or an empty summary, the exact reason is sent back and the planner gets one more request. Provider and network errors are not retried here, since rephrasing cannot fix them. Cancellation stops immediately.
+
+If the second attempt fails too, the extension returns nothing and Pi's default summarizer compacts the session instead. Plans are never trimmed or capped silently: a plan that may not reduce context is applied with a warning. Edits and the compaction record remain separate native appends, not a transaction.
+
+Every failure, retry, fallback, and ineffective plan shows a warning notice; the fallback notice names the reason and how much context Pi summarized, for example:
+
+```
+context-plan: context plan failed: socket hang up. Pi's default summarizer took over for ~157k tokens
+```
+
+Notices are UI only: they are not added to the session or sent to the model.
 
 ## Configuration
 
