@@ -9,6 +9,7 @@ import {
   type ContextEditEntry,
   type SessionEntry,
 } from "@earendil-works/pi-coding-agent";
+import { updateScopeConfig } from "../src/config.ts";
 import {
   collectEntries,
   DEFAULT_OPTIONS,
@@ -40,6 +41,11 @@ test.skipIf(skipLive)(
           compaction: { enabled: true, reserveTokens: 299000, keepRecentTokens: 20000 },
         }),
       );
+      updateScopeConfig("global", root, agentDir, {
+        model: { provider: "magpie", id: "chainreactors/deepseek-flash" },
+        thinkingLevel: "off",
+        maxPreviewChars: 600,
+      });
 
       const beforeBranch = SessionManager.open(sessionFile).getBranch();
       const beforeEntries = collectEntries(
@@ -85,8 +91,6 @@ test.skipIf(skipLive)(
             HOME: root,
             PI_OFFLINE: "1",
             PI_SKIP_VERSION_CHECK: "1",
-            PI_CONTEXT_PLAN_MAX_CHARS: "600",
-            PI_CONTEXT_PLAN_MAX_OUTPUT: "8192",
           },
           stdin: "ignore",
           stdout: "pipe",
@@ -119,6 +123,9 @@ test.skipIf(skipLive)(
           sessionFile: string | null;
           items: Array<{ id: string; rewrite?: string }>;
           keptTokens: number;
+          model: string;
+          thinkingLevel: string;
+          planSource: string;
         }> => entry.type === "compaction",
       );
       expect(allCompactions.length).toBeGreaterThanOrEqual(1);
@@ -128,6 +135,9 @@ test.skipIf(skipLive)(
       expect(compaction.details?.version).toBe(1);
       expect(compaction.details?.sessionFile).toBe(sessionFile);
       expect(compaction.details?.items.length).toBeGreaterThan(0);
+      expect(compaction.details?.model).toBe("magpie/chainreactors/deepseek-flash");
+      expect(compaction.details?.thinkingLevel).toBe("off");
+      expect(compaction.details?.planSource).toBe("model");
       expect(compaction.summary).toContain(`Session log: ${sessionFile}`);
       expect(compaction.summary).toContain("<summary>");
 

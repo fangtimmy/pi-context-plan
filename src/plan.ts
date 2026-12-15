@@ -1,3 +1,4 @@
+import type { Tool } from "@earendil-works/pi-ai";
 import type { ContextEditableContent, ContextEditEntry, SessionProjection } from "@earendil-works/pi-coding-agent";
 import { estimateTokens } from "@earendil-works/pi-coding-agent";
 
@@ -230,56 +231,79 @@ export function formatCandidateLine(entry: EntryView): string {
   return `[${entry.id}] ${entry.role} (~${entry.tokens} tok): ${entry.preview}`;
 }
 
+export const SUBMIT_PLAN_TOOL_NAME = "submit_compaction_plan";
+
+export const SUBMIT_PLAN_TOOL: Tool = {
+  name: SUBMIT_PLAN_TOOL_NAME,
+  description:
+    "Submit the context-compaction decision: the session entries to keep (optionally rewritten) and a concise handoff summary.",
+  parameters: {
+    type: "object",
+    additionalProperties: false,
+    required: ["items", "summary"],
+    properties: {
+      items: {
+        type: "array",
+        description:
+          "Entries to keep, in any order. Omitted candidates are removed from future model context. Entries already listed here keep their original content unless rewrite is set.",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["id"],
+          properties: {
+            id: { type: "string", description: "Exact session entry id from the candidate list, for example c3d4e5f6." },
+            rewrite: {
+              type: "string",
+              description:
+                "Optional replacement for the entry's entire content. Do not rewrite assistant entries that contain tool calls.",
+            },
+          },
+        },
+      },
+      summary: {
+        type: "string",
+        description: "Concise handoff summary covering goal, constraints, decisions, current state, and next steps.",
+      },
+    },
+  },
+};
+
 export interface PromptInput {
   entries: CollectedEntries;
   sessionFile?: string;
   budgetTokens: number;
-  maxPreviewChars: number;
+  template: string;
 }
 
 export function buildPlanPrompt(input: PromptInput): string {
-  const { entries, sessionFile, budgetTokens } = input;
+  const { entries, sessionFile, budgetTokens, template } = input;
   const sessionLog = sessionFile ?? "(ephemeral session — no session file)";
   const lines = entries.candidates.map(formatCandidateLine).join("\n");
   const protectedNote =
     entries.protectedEntries.length > 0
-      ? `All user messages (${entries.protectedEntries.length}) are protected: they are kept automatically, cannot be dropped or rewritten, and are not listed below.\n`
+      ? `All user messages (${entries.protectedEntries.length}) are protected: they are kept automatically, cannot be dropped or rewritten, and are not listed below.`
       : "";
-  const previous = entries.previousSummary
-    ? `\nPrevious compaction summary (for continuity):\n<previous_summary>\n${entries.previousSummary}\n</previous_summary>\n`
-    : "";
-
-  return `You are compacting the context of a Pi coding-agent session.
-Session log: ${sessionLog}
-Each candidate entry starts with its permanent session entryId in square brackets. Thinking blocks are already omitted from this view.
-${protectedNote}
-Select which entries to keep so another model can continue the work with enough constraints, decisions, file paths, errors, and state. Drop redundant chatter and stale exploratory tool output. Entries not selected are removed from future model context, but remain in the session log.
-Budgets: keep the selected entries (plus protected messages) under roughly ${budgetTokens} tokens total.
-${previous}
-Return ONLY one JSON object, with no markdown fences:
-{"items":[{"id":"abcd1234"},{"id":"ef567890","rewrite":"condensed replacement text"}],"summary":"concise handoff summary"}
-Rules:
-- Use exact ids from the candidate list below. Unknown or duplicate ids invalidate the whole plan.
-- Each item's id is required. "rewrite" is optional; when present it replaces that entry's entire content.
-- Never rewrite an assistant entry that contains tool calls.
-- Keep each tool call together with its tool result; the validator repairs missing pairs automatically.
-- "summary" must capture what the remaining conversation is doing and what comes next.
-- Stay within the token budget; if it is tight, prefer dropping old tool results over dropping decisions or constraints.
-
-<candidates>
-${lines}
-</candidates>`;
+  const previousSummary = entries.previousSummary
+    ? `<previous_summary>\n${entries.previousSummary}\n</previous_summary>`
+    : "(none)";
+  const variables: Record<string, string> = {
+    sessionLog,
+    protectedCount: String(entries.protectedEntries.length),
+    protectedNote,
+    budgetTokens: String(budgetTokens),
+    previousSummary,
+    candidates: lines,
+    toolName: SUBMIT_PLAN_TOOL_NAME,
+  };
+  let prompt = template.replace(/\{\{(\w+)\}\}/g, (match, name: string) => variables[name] ?? match);
+  if (!template.includes("{{candidates}}")) {
+    prompt += `\n\n<candidates>\n${lines}\n</candidates>`;
+  }
+  return prompt;
 }
 
-export function parsePlanResponse(text: string): Plan {
-  const trimmed = text.trim();
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const body = fenced?.[1]?.trim() ?? trimmed;
-  const start = body.indexOf("{");
-  const end = body.lastIndexOf("}");
-  if (start < 0 || end <= start) throw new Error("response contains no JSON object");
-  const raw = JSON.parse(body.slice(start, end + 1)) as unknown;
-  if (typeof raw !== "object" || raw === null) throw new Error("plan must be a JSON object");
+export function parsePlanArguments(raw: unknown): Plan {
+  if (typeof raw !== "object" || raw === null) throw new Error("plan arguments must be a JSON object");
   const record = raw as Record<string, unknown>;
   if (!Array.isArray(record.items)) throw new Error("plan.items must be an array");
   if (typeof record.summary !== "string" || !record.summary.trim()) {
@@ -301,6 +325,17 @@ export function parsePlanResponse(text: string): Plan {
     items.push(planItem);
   }
   return { items, summary: record.summary.trim() };
+}
+
+export function extractSubmitPlanArgs(content: readonly unknown[]): unknown {
+  for (const block of content) {
+    if (typeof block !== "object" || block === null) continue;
+    const record = block as { type?: unknown; name?: unknown; arguments?: unknown };
+    if (record.type === "toolCall" && record.name === SUBMIT_PLAN_TOOL_NAME) {
+      return record.arguments;
+    }
+  }
+  return undefined;
 }
 
 function pairIndex(all: readonly EntryView[]): {

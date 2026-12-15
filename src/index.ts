@@ -1,17 +1,24 @@
 import { uuidv7, type Usage } from "@earendil-works/pi-ai";
-import type { ContextEditEntry, ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import {
+  getAgentDir,
+  type ContextEditEntry,
+  type ExtensionAPI,
+  type ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
+import { loadConfig, type ContextPlanConfig } from "./config.ts";
 import {
   buildEdits,
   buildPlanPrompt,
   collectEntries,
-  DEFAULT_OPTIONS,
+  extractSubmitPlanArgs,
   formatCompactionSummary,
-  parsePlanResponse,
+  parsePlanArguments,
+  SUBMIT_PLAN_TOOL,
   validatePlan,
   type CollectedEntries,
-  type ContextPlanOptions,
   type Plan,
 } from "./plan.ts";
+import { registerSettingsCommand } from "./settings.ts";
 
 type MutablePlanSession = {
   appendContextEdit?: (
@@ -20,34 +27,28 @@ type MutablePlanSession = {
   ) => string;
 };
 
-function envFlag(name: string, fallback: boolean): boolean {
-  const value = process.env[name];
-  if (value === undefined) return fallback;
-  return !["0", "false", "no", "off"].includes(value.trim().toLowerCase());
+type PlannerModel = NonNullable<ExtensionContext["model"]>;
+
+function notify(ctx: ExtensionContext, message: string, kind: "info" | "warning" | "error" = "info"): void {
+  if (ctx.hasUI) ctx.ui.notify(message, kind);
 }
 
-function envInt(name: string, fallback: number): number {
-  const value = process.env[name];
-  if (value === undefined) return fallback;
-  const parsed = Number.parseInt(value, 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
-}
-
-export function optionsFromEnv(): ContextPlanOptions {
-  return {
-    preserveUserMessages: envFlag("PI_CONTEXT_PLAN_PRESERVE_USER", DEFAULT_OPTIONS.preserveUserMessages),
-    maxPreviewChars: envInt("PI_CONTEXT_PLAN_MAX_CHARS", DEFAULT_OPTIONS.maxPreviewChars),
-  };
-}
-
-function responseText(response: { content: readonly unknown[] }): string {
-  const parts: string[] = [];
-  for (const block of response.content) {
-    if (typeof block !== "object" || block === null) continue;
-    const record = block as { type?: unknown; text?: unknown };
-    if (record.type === "text" && typeof record.text === "string") parts.push(record.text);
+function resolvePlannerModel(
+  ctx: ExtensionContext,
+  config: ContextPlanConfig,
+): PlannerModel | undefined {
+  const fallback = ctx.model;
+  if (!config.model) return fallback;
+  const found = ctx.modelRegistry.find(config.model.provider, config.model.id);
+  if (!found) {
+    notify(
+      ctx,
+      `context-plan: model ${config.model.provider}/${config.model.id} not found; using session model`,
+      "warning",
+    );
+    return fallback;
   }
-  return parts.join("\n");
+  return found;
 }
 
 function fallbackPlan(entries: CollectedEntries): Plan {
@@ -61,10 +62,13 @@ function fallbackPlan(entries: CollectedEntries): Plan {
 }
 
 export default function contextPlanExtension(pi: ExtensionAPI): void {
-  const options = optionsFromEnv();
+  registerSettingsCommand(pi);
 
   pi.on("session_before_compact", async (event, ctx) => {
-    const model = ctx.model;
+    const config = loadConfig(ctx.cwd, getAgentDir(), (message) => notify(ctx, `context-plan: ${message}`, "warning"));
+    if (!config.enabled) return;
+
+    const model = resolvePlannerModel(ctx, config);
     if (!model) return;
     const manager = ctx.sessionManager as unknown as MutablePlanSession;
     // session_before_compact can only return a compaction result. We append the
@@ -73,7 +77,10 @@ export default function contextPlanExtension(pi: ExtensionAPI): void {
     if (typeof manager.appendContextEdit !== "function") return;
 
     const projection = ctx.sessionManager.buildSessionProjection();
-    const entries = collectEntries(projection, options);
+    const entries = collectEntries(projection, {
+      preserveUserMessages: config.preserveUserMessages,
+      maxPreviewChars: config.maxPreviewChars,
+    });
     if (entries.candidates.length === 0) return;
 
     const budgetTokens = Math.max(1, event.preparation.settings.keepRecentTokens);
@@ -81,20 +88,19 @@ export default function contextPlanExtension(pi: ExtensionAPI): void {
     const prompt = buildPlanPrompt({
       entries,
       budgetTokens,
-      maxPreviewChars: options.maxPreviewChars,
+      template: config.promptTemplate,
       ...(sessionFile ? { sessionFile } : {}),
     });
 
-    const configuredOutput = envInt("PI_CONTEXT_PLAN_MAX_OUTPUT", 8192);
     const maxTokens =
       typeof model.maxTokens === "number" && model.maxTokens > 0
-        ? Math.min(configuredOutput, model.maxTokens)
-        : configuredOutput;
+        ? Math.min(config.maxOutputTokens, model.maxTokens)
+        : config.maxOutputTokens;
 
     let plan: Plan | undefined;
     let usage: Usage | undefined;
     try {
-      const response = await ctx.modelRegistry.complete(
+      const stream = ctx.modelRegistry.streamSimple(
         model,
         {
           messages: [
@@ -104,44 +110,62 @@ export default function contextPlanExtension(pi: ExtensionAPI): void {
               timestamp: Date.now(),
             },
           ],
+          tools: [SUBMIT_PLAN_TOOL],
         },
         {
           maxTokens,
           signal: event.signal,
           cacheRetention: "none",
           sessionId: uuidv7(),
+          toolChoice: "auto",
+          ...(config.thinkingLevel !== "off" ? { reasoning: config.thinkingLevel } : {}),
         },
       );
+      const response = await stream.result();
       if (event.signal.aborted) throw new Error("Compaction cancelled");
       usage = response.usage;
-      try {
-        plan = parsePlanResponse(responseText(response));
-      } catch (error) {
-        if (ctx.hasUI) {
-          const message = error instanceof Error ? error.message : String(error);
-          ctx.ui.notify(`context-plan: invalid plan (${message}); using deterministic fallback`, "warning");
+      if (response.stopReason === "error") {
+        notify(
+          ctx,
+          `context-plan: planning request failed (${response.errorMessage ?? "provider error"}); using deterministic fallback`,
+          "warning",
+        );
+      } else {
+        const toolArgs = extractSubmitPlanArgs(response.content);
+        if (toolArgs === undefined) {
+          notify(
+            ctx,
+            `context-plan: model did not call ${SUBMIT_PLAN_TOOL.name}; using deterministic fallback`,
+            "warning",
+          );
+        } else {
+          try {
+            plan = parsePlanArguments(toolArgs);
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            notify(ctx, `context-plan: invalid plan (${message}); using deterministic fallback`, "warning");
+          }
         }
       }
     } catch (error) {
       if (event.signal.aborted) throw error;
-      if (ctx.hasUI) {
-        const message = error instanceof Error ? error.message : String(error);
-        ctx.ui.notify(`context-plan: planning request failed (${message}); using deterministic fallback`, "warning");
-      }
+      const message = error instanceof Error ? error.message : String(error);
+      notify(ctx, `context-plan: planning request failed (${message}); using deterministic fallback`, "warning");
     }
 
     let resolved;
+    let planSource: "model" | "fallback" = "model";
     try {
       resolved = plan ? validatePlan(plan, entries, budgetTokens) : undefined;
       if (!resolved) {
+        planSource = "fallback";
         plan = fallbackPlan(entries);
         resolved = validatePlan(plan, entries, budgetTokens);
       }
     } catch (error) {
-      if (ctx.hasUI) {
-        const message = error instanceof Error ? error.message : String(error);
-        ctx.ui.notify(`context-plan: invalid plan (${message}); using deterministic fallback`, "warning");
-      }
+      const message = error instanceof Error ? error.message : String(error);
+      notify(ctx, `context-plan: invalid plan (${message}); using deterministic fallback`, "warning");
+      planSource = "fallback";
       plan = fallbackPlan(entries);
       resolved = validatePlan(plan, entries, budgetTokens);
     }
@@ -163,6 +187,9 @@ export default function contextPlanExtension(pi: ExtensionAPI): void {
         details: {
           version: 1,
           sessionFile: sessionFile ?? null,
+          model: `${model.provider}/${model.id}`,
+          thinkingLevel: config.thinkingLevel,
+          planSource,
           items: [...resolved.kept.values()],
           keptTokens: resolved.tokens,
         },

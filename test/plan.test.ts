@@ -2,13 +2,16 @@ import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { DEFAULT_PROMPT_TEMPLATE } from "../src/config.ts";
 import {
   buildEdits,
   buildPlanPrompt,
   collectEntries,
   DEFAULT_OPTIONS,
+  extractSubmitPlanArgs,
   formatCompactionSummary,
-  parsePlanResponse,
+  parsePlanArguments,
+  SUBMIT_PLAN_TOOL_NAME,
   validatePlan,
   type EntryView,
 } from "../src/plan.ts";
@@ -16,11 +19,12 @@ import { copyRealSession, REAL_SESSION, messageText } from "./helpers.ts";
 
 const skipReal = !existsSync(REAL_SESSION);
 
-describe("plan response parsing", () => {
-  test("accepts fenced JSON and optional rewrite", () => {
-    const plan = parsePlanResponse(
-      '```json\n{"items":[{"id":"abcd1234"},{"id":"ef567890","rewrite":"condensed"}],"summary":"keep going"}\n```',
-    );
+describe("plan tool arguments", () => {
+  test("accepts structured arguments with optional rewrite", () => {
+    const plan = parsePlanArguments({
+      items: [{ id: "abcd1234" }, { id: "ef567890", rewrite: "condensed" }],
+      summary: "keep going",
+    });
     expect(plan.items).toEqual([
       { id: "abcd1234" },
       { id: "ef567890", rewrite: "condensed" },
@@ -28,11 +32,26 @@ describe("plan response parsing", () => {
     expect(plan.summary).toBe("keep going");
   });
 
-  test("rejects malformed and incomplete plans", () => {
-    expect(() => parsePlanResponse("not json")).toThrow();
-    expect(() => parsePlanResponse('{"items":[],"summary":""}')).toThrow();
-    expect(() => parsePlanResponse('{"items":[{"rewrite":"x"}],"summary":"s"}')).toThrow();
-    expect(() => parsePlanResponse('{"items":[{"id":"a","rewrite":1}],"summary":"s"}')).toThrow();
+  test("extracts only the dedicated output tool call", () => {
+    expect(
+      extractSubmitPlanArgs([
+        { type: "text", text: 'just prose {"items":[]}' },
+        { type: "toolCall", name: "other_tool", arguments: { items: [] } },
+        {
+          type: "toolCall",
+          name: SUBMIT_PLAN_TOOL_NAME,
+          arguments: { items: [{ id: "abcd1234" }], summary: "ok" },
+        },
+      ]),
+    ).toEqual({ items: [{ id: "abcd1234" }], summary: "ok" });
+    expect(extractSubmitPlanArgs([{ type: "text", text: "{\"items\":[],\"summary\":\"x\"}" }])).toBeUndefined();
+  });
+
+  test("rejects malformed and incomplete arguments", () => {
+    expect(() => parsePlanArguments(null)).toThrow();
+    expect(() => parsePlanArguments({ items: [], summary: "" })).toThrow();
+    expect(() => parsePlanArguments({ items: [{ rewrite: "x" }], summary: "s" })).toThrow();
+    expect(() => parsePlanArguments({ items: [{ id: "a", rewrite: 1 }], summary: "s" })).toThrow();
   });
 });
 
@@ -64,7 +83,7 @@ describe.skipIf(skipReal)("collection from the real session", () => {
         entries: withProtection,
         sessionFile: file,
         budgetTokens: 20_000,
-        maxPreviewChars: DEFAULT_OPTIONS.maxPreviewChars,
+        template: DEFAULT_PROMPT_TEMPLATE,
       });
       expect(prompt).toContain(file);
       expect(prompt).toContain("protected");
