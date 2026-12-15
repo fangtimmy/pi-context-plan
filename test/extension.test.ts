@@ -154,10 +154,9 @@ test.skipIf(skipReal)("compaction uses configured model, thinking level, prompt 
     expect(result?.compaction).toBeDefined();
     expect(result!.compaction!.summary).toContain(sessionFile);
     expect(result!.compaction!.summary).toContain("tool summary");
-    const details = result!.compaction!.details as { model: string; thinkingLevel: string; planSource: string };
+    const details = result!.compaction!.details as { model: string; thinkingLevel: string };
     expect(details.model).toBe("fake/planner-model");
     expect(details.thinkingLevel).toBe("high");
-    expect(details.planSource).toBe("model");
 
     // Edits were appended to the session; compaction itself is appended by Pi.
     const appended = harness.sessionManager.getEntries();
@@ -174,7 +173,7 @@ test.skipIf(skipReal)("compaction uses configured model, thinking level, prompt 
   }
 });
 
-test.skipIf(skipReal)("falls back deterministically when the output tool is not called", async () => {
+test.skipIf(skipReal)("leaves compaction to Pi when the tool is never called", async () => {
   const { dir: sessionDir, file: sessionFile } = await copyRealSession();
   const root = await mkdtemp(join(tmpdir(), "pi-context-plan-ext-fallback-"));
   const cwd = join(root, "project");
@@ -202,14 +201,14 @@ test.skipIf(skipReal)("falls back deterministically when the output tool is not 
         signal: new AbortController().signal,
       },
       harness.ctx,
-    )) as { compaction?: { summary: string; details: { model: string; planSource: string } } } | undefined;
-    expect(result?.compaction).toBeDefined();
-    // Prose JSON is ignored; the deterministic fallback is used instead.
-    expect(result!.compaction!.summary).not.toContain("I ignored the tool");
-    expect(result!.compaction!.details.model).toBe("active/active-model");
-    expect(result!.compaction!.details.planSource).toBe("fallback");
+    )) as { compaction?: { summary: string } } | undefined;
+    // One retry, then no compaction result at all so Pi runs its own summarizer.
+    expect(result).toBeUndefined();
+    expect(harness.streamCalls).toHaveLength(2);
+    const retry = harness.streamCalls[1]!.context as { messages: Array<{ role: string }> };
+    expect(retry.messages.map((message) => message.role)).toEqual(["user", "assistant", "user"]);
     const edits = harness.sessionManager.getEntries().filter((entry) => entry.type === "context_edit");
-    expect(edits.length).toBeGreaterThan(0);
+    expect(edits).toHaveLength(0);
   } finally {
     if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previousAgentDir;

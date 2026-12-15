@@ -1,4 +1,4 @@
-import { uuidv7, type Usage } from "@earendil-works/pi-ai";
+import { uuidv7, type Message, type Usage } from "@earendil-works/pi-ai";
 import {
   getAgentDir,
   type ContextEditEntry,
@@ -15,7 +15,6 @@ import {
   parsePlanArguments,
   SUBMIT_PLAN_TOOL,
   validatePlan,
-  type CollectedEntries,
   type Plan,
 } from "./plan.ts";
 import { registerSettingsCommand } from "./settings.ts";
@@ -31,6 +30,11 @@ type PlannerModel = NonNullable<ExtensionContext["model"]>;
 
 function notify(ctx: ExtensionContext, message: string, kind: "info" | "warning" | "error" = "info"): void {
   if (ctx.hasUI) ctx.ui.notify(message, kind);
+}
+
+/** Replaying a thinking block to a provider can fail; the reply text is enough. */
+function withoutThinking(content: readonly unknown[]): unknown[] {
+  return content.filter((block) => (block as { type?: unknown }).type !== "thinking");
 }
 
 function resolvePlannerModel(
@@ -49,16 +53,6 @@ function resolvePlannerModel(
     return fallback;
   }
   return found;
-}
-
-function fallbackPlan(entries: CollectedEntries): Plan {
-  const summary =
-    entries.previousSummary ??
-    "Context was compacted deterministically: protected messages and the most recent entries within budget were kept.";
-  return {
-    items: entries.candidates.map((entry) => ({ id: entry.id })),
-    summary,
-  };
 }
 
 export default function contextPlanExtension(pi: ExtensionAPI): void {
@@ -96,78 +90,81 @@ export default function contextPlanExtension(pi: ExtensionAPI): void {
         ? Math.min(config.maxOutputTokens, model.maxTokens)
         : config.maxOutputTokens;
 
+    const messages: Message[] = [
+      { role: "user", content: [{ type: "text", text: prompt }], timestamp: Date.now() },
+    ];
     let plan: Plan | undefined;
     let usage: Usage | undefined;
+    let failure: string | undefined;
     try {
-      const stream = ctx.modelRegistry.streamSimple(
-        model,
-        {
-          ...(config.systemPrompt.trim() ? { systemPrompt: config.systemPrompt } : {}),
-          messages: [
+      // A model that answers in prose instead of calling the tool gets the same
+      // request again with a nudge. One retry, then the compaction just fails and
+      // Pi runs its own summarizer.
+      for (let attempt = 0; attempt < 2 && plan === undefined; attempt += 1) {
+        const response = await ctx.modelRegistry
+          .streamSimple(
+            model,
             {
-              role: "user",
-              content: [{ type: "text", text: prompt }],
-              timestamp: Date.now(),
+              ...(config.systemPrompt.trim() ? { systemPrompt: config.systemPrompt } : {}),
+              messages,
+              tools: [SUBMIT_PLAN_TOOL],
             },
-          ],
-          tools: [SUBMIT_PLAN_TOOL],
-        },
-        {
-          maxTokens,
-          signal: event.signal,
-          cacheRetention: "none",
-          sessionId: uuidv7(),
-          toolChoice: "auto",
-          ...(config.thinkingLevel !== "off" ? { reasoning: config.thinkingLevel } : {}),
-        },
-      );
-      const response = await stream.result();
-      if (event.signal.aborted) throw new Error("Compaction cancelled");
-      usage = response.usage;
-      if (response.stopReason === "error") {
-        notify(
-          ctx,
-          `context-plan: planning request failed (${response.errorMessage ?? "provider error"}); using deterministic fallback`,
-          "warning",
-        );
-      } else {
+            {
+              maxTokens,
+              signal: event.signal,
+              cacheRetention: "none",
+              sessionId: uuidv7(),
+              toolChoice: "auto",
+              ...(config.thinkingLevel !== "off" ? { reasoning: config.thinkingLevel } : {}),
+            },
+          )
+          .result();
+        if (event.signal.aborted) throw new Error("Compaction cancelled");
+        usage = response.usage ?? usage;
+        if (response.stopReason === "error") {
+          failure = `planning request failed (${response.errorMessage ?? "provider error"})`;
+          break;
+        }
         const toolArgs = extractSubmitPlanArgs(response.content);
-        if (toolArgs === undefined) {
-          notify(
-            ctx,
-            `context-plan: model did not call ${SUBMIT_PLAN_TOOL.name}; using deterministic fallback`,
-            "warning",
-          );
-        } else {
-          try {
-            plan = parsePlanArguments(toolArgs);
-          } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            notify(ctx, `context-plan: invalid plan (${message}); using deterministic fallback`, "warning");
-          }
+        if (toolArgs !== undefined) {
+          plan = parsePlanArguments(toolArgs);
+          break;
+        }
+        if (attempt === 0) {
+          messages.push({
+            role: "assistant",
+            content: withoutThinking(response.content),
+            timestamp: Date.now(),
+          } as unknown as Message);
+          messages.push({
+            role: "user",
+            content: [
+              {
+                type: "text",
+                text: `You replied without calling the tool. Call ${SUBMIT_PLAN_TOOL.name} now with the entries to keep and the handoff summary.`,
+              },
+            ],
+            timestamp: Date.now(),
+          });
         }
       }
+      if (plan === undefined && failure === undefined) failure = `model did not call ${SUBMIT_PLAN_TOOL.name}`;
     } catch (error) {
       if (event.signal.aborted) throw error;
-      const message = error instanceof Error ? error.message : String(error);
-      notify(ctx, `context-plan: planning request failed (${message}); using deterministic fallback`, "warning");
+      failure = error instanceof Error ? error.message : String(error);
+    }
+    if (plan === undefined) {
+      notify(ctx, `context-plan: ${failure ?? "no plan"}; leaving compaction to Pi`, "warning");
+      return;
     }
 
     let resolved;
-    let planSource: "model" | "fallback" = "model";
     try {
-      resolved = plan ? validatePlan(plan, entries, budgetTokens) : undefined;
-      if (!resolved) {
-        planSource = "fallback";
-        plan = fallbackPlan(entries);
-        resolved = validatePlan(plan, entries, budgetTokens);
-      }
+      resolved = validatePlan(plan, entries, budgetTokens);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      notify(ctx, `context-plan: invalid plan (${message}); using deterministic fallback`, "warning");
-      planSource = "fallback";
-      plan = fallbackPlan(entries);
-      resolved = validatePlan(plan, entries, budgetTokens);
+      notify(ctx, `context-plan: invalid plan (${message}); leaving compaction to Pi`, "warning");
+      return;
     }
 
     const edits = buildEdits(entries, resolved);
@@ -197,7 +194,6 @@ export default function contextPlanExtension(pi: ExtensionAPI): void {
           sessionFile: sessionFile ?? null,
           model: `${model.provider}/${model.id}`,
           thinkingLevel: config.thinkingLevel,
-          planSource,
           items: [...resolved.kept.values()],
           keptTokens: resolved.tokens,
           summaryTokens: resolved.summaryTokens,

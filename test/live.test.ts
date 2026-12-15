@@ -129,7 +129,6 @@ test.skipIf(skipLive)(
           summaryTokens: number;
           model: string;
           thinkingLevel: string;
-          planSource: string;
         }> => entry.type === "compaction",
       );
       expect(allCompactions.length).toBeGreaterThanOrEqual(1);
@@ -141,12 +140,6 @@ test.skipIf(skipLive)(
       expect(compaction.details?.items.length).toBeGreaterThan(0);
       expect(compaction.details?.model).toBe("magpie/chainreactors/deepseek-flash");
       expect(compaction.details?.thinkingLevel).toBe("off");
-      // The planning request is a real provider call: the model occasionally answers
-      // in prose instead of calling the tool when the prompt is ~120k tokens, and the
-      // light-throughput proxy in front of it returns upstream errors under load. Both
-      // end in the deterministic fallback, which still has to produce a usable
-      // compaction with a tag-free summary and a budget-respecting plan.
-      expect(["model", "fallback"]).toContain(compaction.details?.planSource ?? "");
       expect(compaction.summary).toContain(`Session log: ${sessionFile}`);
       expect(compaction.summary).toContain(CHECKPOINT_PREAMBLE);
       // Pi wraps the stored summary in <summary> itself; ours must stay tag-free.
