@@ -4,6 +4,16 @@ Pi compaction where a planning call decides what stays verbatim, what gets rewri
 
 ![Before and after a plan-based compaction](https://raw.githubusercontent.com/fangtimmy/pi-context-plan/main/docs/compaction.svg)
 
+## Install
+
+```bash
+pi install npm:pi-context-plan
+pi install git:github.com/fangtimmy/pi-context-plan
+pi -e ./src/index.ts          # one run from a checkout
+```
+
+Requires Pi 1.10 or newer. Compaction runs whenever Pi compacts, automatically or through `/compact [instructions]`.
+
 ## Why
 
 Default compaction replaces the whole history with prose. Exact wording, failing output, and the reasons behind a decision disappear into a summary that is itself an approximation. Re-reading a file or re-running a command then costs a full turn.
@@ -94,16 +104,6 @@ Project fields override global ones, which override the defaults. Settings show 
 | `{{toolName}}` | `submit_compaction_plan` |
 
 Without `{{candidates}}` the entries are appended. Old `{{protectedCount}}` and `{{protectedNote}}` placeholders expand to empty text.
-
-## Install
-
-```bash
-pi install npm:pi-context-plan
-pi install git:github.com/fangtimmy/pi-context-plan
-pi -e ./src/index.ts          # one run from a checkout
-```
-
-Requires Pi 1.10 or newer. Compaction runs whenever Pi compacts, automatically or through `/compact [instructions]`.
 
 ## Development
 
