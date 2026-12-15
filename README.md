@@ -1,83 +1,69 @@
 # pi-context-plan
 
-Pi compaction extension: a planning call selects which session entries to keep, optionally rewrites entries, and produces a handoff summary. The result is applied with Pi's native `context_edit` and compaction entries.
+Pi compaction with a model-selected plan: keep entries, rewrite verbose ones, and summarize the rest. Requires Pi 1.10+.
 
-## Install
-
-Requires Pi 1.10 or newer.
+## Use
 
 ```bash
-pi -e /Users/timmy/Projects/pi-context-plan/src/index.ts
+pi -e ./src/index.ts
 ```
 
-Or add the package path to `~/.pi/agent/settings.json` `packages`.
+Or add this package's absolute path to `packages` in `~/.pi/agent/settings.json`.
 
-## Usage
+Compaction runs whenever Pi compacts, automatically or through `/compact [instructions]`.
+Use `/context-plan` to configure the model, thinking level, user-message preservation, prompts, and enabled state. `/context-plan status` shows the effective configuration.
 
-Compaction runs automatically when Pi compacts (threshold, overflow, or `/compact`).
+## How it works
 
-Run `/context-plan` in the TUI to configure:
+1. Read the current session projection. Send user, assistant, tool-result, and custom-message entries to the planner as text, including their original entry IDs. Thinking is omitted; images are represented by `[image]`.
+2. The model calls `submit_compaction_plan` with `{ items: [{ id, rewrite? }], summary }`. Unlisted entries are dropped from future model context.
+3. Validate IDs, apply user-message preservation locally, and keep tool calls together with their results. User messages are visible to the planner; preservation is not part of its instructions. Assistant entries containing tool calls cannot be rewritten.
+4. Append native `context_edit` records, then let Pi append the compaction summary. Every retained supported entry carries its original `[entryId]`, even when its body was not rewritten. Thinking is removed from retained assistant messages.
 
-- **Scope** — global or project config file
-- **Compaction model** — any available model, or the session model
-- **Thinking level** — `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`
-- **Preserve user messages** — keep every user message (default on)
-- **Prompt template** — multiline editor
-- **System prompt** — multiline editor; empty sends no system prompt at all
-- **Checkpoint preamble** — multiline editor; text stored ahead of the summary
-- **Enabled**
+Pi's direct shell-execution (`bashExecution`) and branch-summary entries are outside this planner's native editing scope; they are not rewritten or given ID prefixes.
 
-`/context-plan status` prints the effective configuration and config paths.
+Original JSONL records are never deleted or overwritten. On subsequent compactions, the planner reads the latest effective content with the same original IDs. Search the session log by entry ID to recover the original content, or by `targetId` for its edits.
+
+The previous summary's bare body is stored in compaction `details` and passed into the next planning call. The checkpoint preamble and session-log reference are added only to the displayed/model-facing summary.
+
+A prose-only response gets one retry. An unusable plan falls back to Pi's normal compaction. Plans are not automatically trimmed or capped; a plan that may not reduce context produces a warning. Edits and the compaction record are separate native appends, not a transaction.
 
 ## Configuration
 
-Config files (project overrides global):
+- Global: `<agent-dir>/pi-context-plan.json` (normally `~/.pi/agent/pi-context-plan.json`)
+- Project: `<cwd>/.pi/pi-context-plan.json`
 
-- global: `<agent-dir>/pi-context-plan.json` (normally `~/.pi/agent/pi-context-plan.json`)
-- project: `<cwd>/.pi/pi-context-plan.json`
-
-Example:
+Project fields override global fields, which override the built-in defaults. Settings show the effective values for the selected scope. Explicit values are saved as selected, including defaults and `null`; delete a field from the JSON file to inherit it again. Invalid fields are ignored with a warning. A malformed file is never overwritten by the settings editor.
 
 ```json
 {
-  "model": { "provider": "magpie", "id": "deepseek/deepseek-flash" },
+  "enabled": true,
+  "model": null,
   "thinkingLevel": "low",
-  "preserveUserMessages": true,
-  "promptTemplate": "...",
-  "systemPrompt": "...",
-  "summaryPreamble": "..."
+  "preserveUserMessages": true
 }
 ```
 
-Setting a value back to its default removes it from that scope's file.
+`model` accepts `{ "provider": "...", "id": "..." }`, `"provider/id"`, or `null` for the session model. Thinking levels: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`.
 
-### Prompt template placeholders
+`promptTemplate`, `systemPrompt`, and `summaryPreamble` can be edited through `/context-plan` or set in JSON. An empty system prompt or preamble disables it; the prompt template must not be empty.
 
-| Placeholder | Replaced with |
+Prompt template placeholders:
+
+| Placeholder | Value |
 |---|---|
-| `{{sessionLog}}` | Absolute session JSONL path, or an ephemeral-session note |
-| `{{protectedCount}}` | Number of protected user messages |
-| `{{protectedNote}}` | Sentence describing protected messages (empty when none) |
-| `{{previousSummary}}` | Previous compaction summary, or `(none)` |
-| `{{candidates}}` | Candidate lines with `[entryId]`, role, token estimate, preview |
-| `{{toolName}}` | Output tool name (`submit_compaction_plan`) |
+| `{{sessionLog}}` | Session JSONL path, or an ephemeral-session note |
+| `{{previousSummary}}` | Previous summary, or `(none)` |
+| `{{candidates}}` | All supported entries, including user messages |
+| `{{toolName}}` | `submit_compaction_plan` |
 
-If a template omits `{{candidates}}`, the candidate list is appended automatically.
+If `{{candidates}}` is absent, the entries are appended. Old `{{protectedCount}}` and `{{protectedNote}}` placeholders expand to empty text.
 
-## Behavior
-
-1. Model-visible entries (`user`, `assistant`, `toolResult`, `custom`) are collected; thinking blocks are omitted from the planning view. Entries are sent whole — the planner reads exactly what the next model would read, so its per-entry token estimate matches the content.
-2. With `preserveUserMessages` enabled, user entries are hidden from candidates and always kept.
-3. The planning call declares a single tool, `submit_compaction_plan`, with `{ items: [{ id, rewrite? }], summary }`. The plan is read from the tool-call arguments.
-4. Validation checks ids exist and are unique, rejects rewrites on assistant entries with tool calls, and repairs tool call/result pairs. The model's selection is applied as written; the plan is never trimmed.
-5. Dropped entries receive `context_edit` omissions; kept entries receive an id prefix (thinking stripped); rewrites replace content; a compaction entry is appended whose summary is a tag-free handoff body (Pi wraps it in `<summary>` itself) plus the session log path, with the plan in `details`.
-6. If the model answers without calling the tool, the request is repeated once with a nudge. If it still does not produce a usable plan, the extension returns nothing and Pi runs its own summarizer. A plan that does not actually free context is reported but still applied.
-
-## Tests
+## Development
 
 ```bash
+bun install
 bun run typecheck
-bun test
 ```
 
-`PI_CONTEXT_PLAN_SESSION` and `PI_CONTEXT_PLAN_MODELS` select test fixtures for the real-session and live provider tests.
+Source layout: `index.ts` runs compaction, `plan.ts` handles messages and plans, `config.ts` reads/writes configuration, and `settings.ts` provides the settings UI.

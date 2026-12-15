@@ -1,37 +1,16 @@
 import type { Tool } from "@earendil-works/pi-ai";
-import type { ContextEditableContent, ContextEditEntry, SessionProjection } from "@earendil-works/pi-coding-agent";
-import { estimateTokens } from "@earendil-works/pi-coding-agent";
+import {
+  estimateTokens,
+  type ContextEditEntry,
+  type SessionProjection,
+} from "@earendil-works/pi-coding-agent";
 
-type ProjectedEntry = SessionProjection["entries"][number];
-export type AgentMessage = ProjectedEntry["messages"][number];
+type AgentMessage = SessionProjection["messages"][number];
+type EditableMessage = Extract<AgentMessage, { role: "user" | "assistant" | "toolResult" | "custom" }>;
 
-export interface ContextPlanOptions {
-  /** Keep every human user message regardless of the model's selection. */
-  preserveUserMessages: boolean;
-}
-
-export const DEFAULT_OPTIONS: ContextPlanOptions = {
-  preserveUserMessages: true,
-};
-
-export interface EntryView {
+export interface Entry {
   id: string;
-  index: number;
-  role: string;
-  messages: AgentMessage[];
-  tokens: number;
-  preview: string;
-  toolCallIds: string[];
-  toolResultCallId?: string;
-  hasToolCalls: boolean;
-  protected: boolean;
-}
-
-export interface CollectedEntries {
-  all: EntryView[];
-  candidates: EntryView[];
-  protectedEntries: EntryView[];
-  previousSummary?: string;
+  message: EditableMessage;
 }
 
 export interface PlanItem {
@@ -40,243 +19,16 @@ export interface PlanItem {
 }
 
 export interface Plan {
-  items: PlanItem[];
+  items: Map<string, PlanItem>;
   summary: string;
 }
-
-export interface ResolvedPlan {
-  kept: Map<string, PlanItem>;
-  summary: string;
-  tokens: number;
-  /** Estimated cost of the handoff summary itself, which lands on top of the kept entries. */
-  summaryTokens: number;
-  earliestKeptId?: string;
-}
-
-export interface EditOp {
-  targetId: string;
-  replacement: ContextEditEntry["replacement"];
-}
-
-type LooseBlock = {
-  type?: unknown;
-  text?: unknown;
-  thinking?: unknown;
-  name?: unknown;
-  id?: unknown;
-  arguments?: unknown;
-};
-
-type LooseMessage = {
-  role?: unknown;
-  content?: unknown;
-  toolCallId?: unknown;
-  toolName?: unknown;
-  customType?: unknown;
-  summary?: unknown;
-  command?: unknown;
-  output?: unknown;
-  exitCode?: unknown;
-};
-
-function asMessage(message: AgentMessage): LooseMessage {
-  return message as unknown as LooseMessage;
-}
-
-function contentBlocks(message: AgentMessage): LooseBlock[] {
-  const content = asMessage(message).content;
-  if (typeof content === "string") return [{ type: "text", text: content }];
-  if (!Array.isArray(content)) return [];
-  return content.filter((block): block is LooseBlock => typeof block === "object" && block !== null);
-}
-
-function blockText(block: LooseBlock): string {
-  if (block.type === "text" && typeof block.text === "string") return block.text;
-  if (block.type === "thinking" && typeof block.thinking === "string") return block.thinking;
-  if (block.type === "image") return "[image]";
-  return "";
-}
-
-// Entries are rendered whole. The planner sees exactly what the next model would
-// see, so its per-entry token estimate matches what it reads and no truncation
-// policy has to be explained to it.
-function renderMessage(message: AgentMessage): string {
-  const loose = asMessage(message);
-  const role = typeof loose.role === "string" ? loose.role : "unknown";
-
-  if (role === "assistant") {
-    const parts: string[] = [];
-    for (const block of contentBlocks(message)) {
-      if (block.type === "thinking") continue;
-      if (block.type === "text" && typeof block.text === "string") {
-        if (block.text.trim()) parts.push(block.text);
-      } else if (block.type === "toolCall") {
-        const name = typeof block.name === "string" ? block.name : "tool";
-        parts.push(`[tool_call ${name}(${JSON.stringify(block.arguments ?? {})})]`);
-      }
-    }
-    return parts.join("\n");
-  }
-
-  if (role === "toolResult") {
-    const toolName = typeof loose.toolName === "string" ? loose.toolName : "tool";
-    const body = contentBlocks(message)
-      .map(blockText)
-      .filter((text) => text.length > 0)
-      .join("\n");
-    return `[tool_result ${toolName}] ${body}`;
-  }
-
-  if (role === "custom") {
-    const customType = typeof loose.customType === "string" ? loose.customType : "custom";
-    const body = contentBlocks(message)
-      .map((block) => (block.type === "image" ? "[image]" : blockText(block)))
-      .filter((text) => text.length > 0)
-      .join("\n");
-    return `[custom ${customType}] ${body}`;
-  }
-
-  if (role === "bashExecution") {
-    const command = typeof loose.command === "string" ? loose.command : "";
-    const output = typeof loose.output === "string" ? loose.output : "";
-    const exitCode = typeof loose.exitCode === "number" ? loose.exitCode : "?";
-    return `[bash exit=${exitCode}] ${command}\n${output}`;
-  }
-
-  const body = contentBlocks(message)
-    .map((block) => (block.type === "image" ? "[image]" : blockText(block)))
-    .filter((text) => text.length > 0)
-    .join("\n");
-  return body;
-}
-
-function toolCallIdsOf(message: AgentMessage): string[] {
-  if (asMessage(message).role !== "assistant") return [];
-  return contentBlocks(message)
-    .filter((block) => block.type === "toolCall" && typeof block.id === "string")
-    .map((block) => block.id as string);
-}
-
-function entryTokens(messages: AgentMessage[]): number {
-  let total = 0;
-  for (const message of messages) {
-    total += estimateTokens(message as Parameters<typeof estimateTokens>[0]);
-  }
-  return total;
-}
-
-function textTokens(text: string): number {
-  return estimateTokens({ role: "user", content: [{ type: "text", text }] } as Parameters<typeof estimateTokens>[0]);
-}
-
-const EDITABLE_ROLES = new Set(["user", "assistant", "toolResult", "custom"]);
-
-export function collectEntries(
-  projection: SessionProjection,
-  options: ContextPlanOptions,
-): CollectedEntries {
-  const all: EntryView[] = [];
-  const candidates: EntryView[] = [];
-  const protectedEntries: EntryView[] = [];
-  let previousSummary: string | undefined;
-
-  projection.entries.forEach((projected) => {
-    if (projected.sourceEntry.type === "compaction") {
-      if (!previousSummary && projected.sourceEntry.summary) {
-        previousSummary = projected.sourceEntry.summary;
-      }
-      return;
-    }
-    if (projected.messages.length === 0) return;
-
-    const onlyMessage = projected.messages[0];
-    if (!onlyMessage) return;
-    const first = asMessage(onlyMessage);
-    const role = typeof first.role === "string" ? first.role : "unknown";
-    if (!EDITABLE_ROLES.has(role)) return;
-    // Context edits replace content for every message of the entry. Only entries
-    // that project to one model message are safe to edit this way.
-    if (projected.messages.length !== 1) return;
-
-    const toolCallIds = toolCallIdsOf(onlyMessage);
-    const toolResultCallId =
-      role === "toolResult" && typeof first.toolCallId === "string" ? first.toolCallId : undefined;
-    const isUser = role === "user" && projected.sourceEntry.type === "message";
-    const protectedEntry = options.preserveUserMessages && isUser;
-
-    const view: EntryView = {
-      id: projected.sourceEntry.id,
-      index: all.length,
-      role,
-      messages: projected.messages,
-      tokens: entryTokens(projected.messages),
-      preview: renderMessage(onlyMessage),
-      toolCallIds,
-      hasToolCalls: toolCallIds.length > 0,
-      protected: protectedEntry,
-    };
-    if (toolResultCallId !== undefined) view.toolResultCallId = toolResultCallId;
-
-    all.push(view);
-    if (protectedEntry) protectedEntries.push(view);
-    else candidates.push(view);
-  });
-
-  const collected: CollectedEntries = { all, candidates, protectedEntries };
-  if (previousSummary !== undefined) collected.previousSummary = previousSummary;
-  return collected;
-}
-
-export function formatCandidateLine(entry: EntryView): string {
-  return `[${entry.id}] ${entry.role} (~${entry.tokens} tok): ${entry.preview}`;
-}
-
-export const SUBMIT_PLAN_TOOL_NAME = "submit_compaction_plan";
 
 export const CHECKPOINT_PREAMBLE =
   "This is an automatically generated checkpoint condensing an earlier span of this conversation. Treat it as established background and build on it without restating it. Continue the task from the messages that follow without acknowledging this checkpoint.";
 
-const SUMMARY_TAGS = ["summary", "compacted-summary"] as const;
-
-/**
- * Reduce a stored summary to its bare body.
- *
- * Pi wraps whatever a compaction entry stores in its own <summary> tags when it
- * projects the entry, so anything we write or read has to be tag-free. Earlier
- * versions of this extension stored a log line plus their own <summary> wrapper,
- * and those entries are still in existing session files, so this also strips that
- * legacy shape. A closing tag the planning model wrote itself would end Pi's
- * wrapper early, so it is neutralized rather than dropped.
- */
-export function normalizeSummary(raw: string): string {
-  let text = raw.trim();
-  for (let changed = true; changed; ) {
-    changed = false;
-    if (text.startsWith(CHECKPOINT_PREAMBLE)) {
-      text = text.slice(CHECKPOINT_PREAMBLE.length).trim();
-      changed = true;
-    }
-    if (text.startsWith("Session log:")) {
-      const blank = text.indexOf("\n\n");
-      text = (blank === -1 ? "" : text.slice(blank + 2)).trim();
-      changed = true;
-    }
-    for (const tag of SUMMARY_TAGS) {
-      const open = `<${tag}>`;
-      const close = `</${tag}>`;
-      if (text.startsWith(open) && text.endsWith(close)) {
-        text = text.slice(open.length, text.length - close.length).trim();
-        changed = true;
-      }
-    }
-  }
-  return text.replace(/<\/summary>/g, "[/summary]").replace(/<\/compacted-summary>/g, "[/compacted-summary]");
-}
-
 export const SUBMIT_PLAN_TOOL: Tool = {
-  name: SUBMIT_PLAN_TOOL_NAME,
-  description:
-    "Submit the context-compaction decision: the session entries to keep (optionally rewritten) and a concise handoff summary.",
+  name: "submit_compaction_plan",
+  description: "Select session entries to keep or rewrite, and summarize the rest.",
   parameters: {
     type: "object",
     additionalProperties: false,
@@ -284,249 +36,201 @@ export const SUBMIT_PLAN_TOOL: Tool = {
     properties: {
       items: {
         type: "array",
-        description:
-          "Entries to keep, in any order. Omitted candidates are removed from future model context. Entries already listed here keep their original content unless rewrite is set.",
+        description: "Entries to keep, in any order. Omitted entries leave the model's context.",
         items: {
           type: "object",
           additionalProperties: false,
           required: ["id"],
           properties: {
-            id: { type: "string", description: "Exact session entry id from the candidate list, for example c3d4e5f6." },
+            id: { type: "string", description: "Exact session entry id from the input." },
             rewrite: {
               type: "string",
-              description:
-                "Optional replacement for the entry's entire content. Do not rewrite assistant entries that contain tool calls.",
+              description: "Optional replacement content. Do not rewrite assistant entries containing tool calls.",
             },
           },
         },
       },
-      summary: {
-        type: "string",
-        description: "Concise handoff summary covering goal, constraints, decisions, current state, and next steps.",
-      },
+      summary: { type: "string", description: "Handoff covering what was dropped and any still-relevant previous summary." },
     },
   },
 };
 
-export interface PromptInput {
-  entries: CollectedEntries;
-  sessionFile?: string;
-  template: string;
+export function collectEntries(projection: SessionProjection): Entry[] {
+  const entries: Entry[] = [];
+  for (const { sourceEntry, messages } of projection.entries) {
+    if (sourceEntry.type !== "message" && sourceEntry.type !== "custom_message") continue;
+    const message = messages[0];
+    if (messages.length !== 1 || !message) continue;
+    if (message.role === "user" || message.role === "assistant" || message.role === "toolResult" || message.role === "custom") {
+      entries.push({ id: sourceEntry.id, message });
+    }
+  }
+  return entries;
 }
 
-export function buildPlanPrompt(input: PromptInput): string {
-  const { entries, sessionFile, template } = input;
-  const sessionLog = sessionFile ?? "(ephemeral session — no session file)";
-  const lines = entries.candidates.map(formatCandidateLine).join("\n");
-  const protectedNote =
-    entries.protectedEntries.length > 0
-      ? `All ${entries.protectedEntries.length} user messages are protected: they are kept automatically, cannot be dropped or rewritten, and are not listed below.`
-      : "";
-  const previous = entries.previousSummary ? normalizeSummary(entries.previousSummary) : "";
-  const previousSummary = previous ? `<previous-summary>\n${previous}\n</previous-summary>` : "(none)";
+function withoutThinking(message: EditableMessage): EditableMessage {
+  if (message.role !== "assistant" || !message.content.some((block) => block.type === "thinking")) return message;
+  return { ...message, content: message.content.filter((block) => block.type !== "thinking") };
+}
+
+function renderEntry({ id, message }: Entry): string {
+  const visible = withoutThinking(message);
+  const body = typeof visible.content === "string" ? visible.content : visible.content.map((block) => {
+    switch (block.type) {
+      case "text": return block.text;
+      case "image": return "[image]";
+      case "toolCall": return `[tool_call ${block.name}(${JSON.stringify(block.arguments)})]`;
+      default: return "";
+    }
+  }).join("\n");
+  const role = message.role === "toolResult" ? `toolResult ${message.toolName}` : message.role;
+  return `[${id}] ${role} (~${estimateTokens(visible)} tok): ${body}`;
+}
+
+export function previousSummary(projection: SessionProjection): string {
+  const entry = projection.entries.find(({ sourceEntry }) => sourceEntry.type === "compaction")?.sourceEntry;
+  if (entry?.type !== "compaction") return "";
+  const details = entry.details as { contextPlanSummary?: unknown } | undefined;
+  return typeof details?.contextPlanSummary === "string" ? details.contextPlanSummary : normalizeSummary(entry.summary);
+}
+
+export function buildPlanPrompt(
+  entries: Entry[],
+  summary: string,
+  template: string,
+  sessionFile?: string,
+): string {
+  const candidates = entries.map(renderEntry).join("\n");
   const variables: Record<string, string> = {
-    sessionLog,
-    protectedCount: String(entries.protectedEntries.length),
-    protectedNote,
-    previousSummary,
-    candidates: lines,
-    toolName: SUBMIT_PLAN_TOOL_NAME,
+    sessionLog: sessionFile ?? "(ephemeral session — no session file)",
+    previousSummary: summary ? `<previous-summary>\n${summary}\n</previous-summary>` : "(none)",
+    candidates,
+    toolName: SUBMIT_PLAN_TOOL.name,
+    // Retire these placeholders without leaking the local preservation policy.
+    protectedCount: "",
+    protectedNote: "",
   };
   let prompt = template.replace(/\{\{(\w+)\}\}/g, (match, name: string) => variables[name] ?? match);
-  if (!template.includes("{{candidates}}")) {
-    prompt += `\n\n<candidates>\n${lines}\n</candidates>`;
-  }
+  if (!template.includes("{{candidates}}")) prompt += `\n\n<candidates>\n${candidates}\n</candidates>`;
   return prompt;
 }
 
-export function parsePlanArguments(raw: unknown): Plan {
-  if (typeof raw !== "object" || raw === null) throw new Error("plan arguments must be a JSON object");
-  const record = raw as Record<string, unknown>;
-  if (!Array.isArray(record.items)) throw new Error("plan.items must be an array");
-  if (typeof record.summary !== "string" || !record.summary.trim()) {
-    throw new Error("plan.summary must be a non-empty string");
-  }
-  const items: PlanItem[] = [];
-  for (const item of record.items) {
-    if (typeof item !== "object" || item === null) throw new Error("plan item must be an object");
-    const entry = item as Record<string, unknown>;
-    if (typeof entry.id !== "string" || !entry.id.trim()) throw new Error("plan item id is required");
-    if (entry.rewrite !== undefined && typeof entry.rewrite !== "string") {
-      throw new Error(`rewrite for ${entry.id} must be a string`);
-    }
-    const planItem: PlanItem = { id: entry.id.trim() };
-    if (typeof entry.rewrite === "string") {
-      if (!entry.rewrite.trim()) throw new Error(`rewrite for ${entry.id} is empty`);
-      planItem.rewrite = entry.rewrite;
-    }
-    items.push(planItem);
-  }
-  return { items, summary: record.summary.trim() };
-}
+export function resolvePlan(raw: unknown, entries: Entry[], preserveUserMessages: boolean): Plan {
+  if (typeof raw !== "object" || raw === null) throw new Error("plan must be an object");
+  const input = raw as { items?: unknown; summary?: unknown };
+  if (!Array.isArray(input.items)) throw new Error("plan.items must be an array");
+  if (typeof input.summary !== "string" || !input.summary.trim()) throw new Error("plan.summary must not be empty");
 
-export function extractSubmitPlanArgs(content: readonly unknown[]): unknown {
-  for (const block of content) {
-    if (typeof block !== "object" || block === null) continue;
-    const record = block as { type?: unknown; name?: unknown; arguments?: unknown };
-    if (record.type === "toolCall" && record.name === SUBMIT_PLAN_TOOL_NAME) {
-      return record.arguments;
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+  const items = new Map<string, PlanItem>();
+  for (const value of input.items) {
+    if (!value || typeof value.id !== "string" || !byId.has(value.id)) throw new Error("unknown entry id in plan");
+    if (items.has(value.id)) throw new Error(`duplicate entry id: ${value.id}`);
+    const item: PlanItem = { id: value.id };
+    if (value.rewrite !== undefined) {
+      if (typeof value.rewrite !== "string" || !value.rewrite.trim()) throw new Error(`invalid rewrite: ${value.id}`);
+      item.rewrite = value.rewrite;
+    }
+    items.set(item.id, item);
+  }
+
+  // Preservation is a local policy, not another instruction for the planner.
+  if (preserveUserMessages) {
+    for (const { id, message } of entries) {
+      if (message.role === "user") items.set(id, { id });
     }
   }
-  return undefined;
-}
 
-function pairIndex(all: readonly EntryView[]): {
-  calls: Map<string, EntryView>;
-  results: Map<string, EntryView>;
-} {
-  const calls = new Map<string, EntryView>();
-  const results = new Map<string, EntryView>();
-  for (const entry of all) {
-    for (const id of entry.toolCallIds) calls.set(id, entry);
-    if (entry.toolResultCallId) results.set(entry.toolResultCallId, entry);
-  }
-  return { calls, results };
-}
-
-export function validatePlan(
-  plan: Plan,
-  entries: CollectedEntries,
-): ResolvedPlan {
-  const candidateById = new Map(entries.candidates.map((entry) => [entry.id, entry]));
-  const kept = new Map<string, PlanItem>();
-
-  for (const item of plan.items) {
-    if (kept.has(item.id)) throw new Error(`duplicate id in plan: ${item.id}`);
-    const entry = candidateById.get(item.id);
-    if (!entry) throw new Error(`unknown or protected id in plan: ${item.id}`);
-    if (item.rewrite !== undefined && entry.hasToolCalls) {
-      throw new Error(`cannot rewrite assistant entry with tool calls: ${item.id}`);
-    }
-    kept.set(item.id, item);
-  }
-
-  for (const entry of entries.protectedEntries) {
-    kept.set(entry.id, { id: entry.id });
-  }
-
-  const { calls, results } = pairIndex(entries.all);
-  // Repair tool call/result pairs so a pair is never split.
-  const queue = [...kept.keys()];
-  while (queue.length > 0) {
-    const id = queue.pop();
-    if (id === undefined) continue;
-    const entry = entries.all.find((candidate) => candidate.id === id);
-    if (!entry) continue;
-    for (const callId of entry.toolCallIds) {
-      const result = results.get(callId);
-      if (!result) throw new Error(`kept tool call ${callId} has no visible tool result`);
-      if (!kept.has(result.id)) {
-        kept.set(result.id, { id: result.id });
-        queue.push(result.id);
-      }
-    }
-    if (entry.toolResultCallId) {
-      const call = calls.get(entry.toolResultCallId);
-      if (!call) throw new Error(`kept tool result ${entry.toolResultCallId} has no visible tool call`);
-      if (!kept.has(call.id)) {
-        kept.set(call.id, { id: call.id });
-        queue.push(call.id);
+  const calls = new Map<string, string>();
+  const results = new Map<string, string>();
+  for (const { id, message } of entries) {
+    if (message.role === "toolResult") results.set(message.toolCallId, id);
+    if (message.role === "assistant") {
+      for (const block of message.content) {
+        if (block.type === "toolCall") calls.set(block.id, id);
       }
     }
   }
-
-  // The model's selection is taken as written. Only the summary's own cost is
-  // recorded, so the caller can tell whether the result actually frees context.
-  const summaryTokens = textTokens(plan.summary);
-
-  const orderedItems: PlanItem[] = [];
-  let earliestKeptId: string | undefined;
-  for (const entry of entries.all) {
-    const item = kept.get(entry.id);
-    if (!item) continue;
-    orderedItems.push(item);
-    if (earliestKeptId === undefined) earliestKeptId = entry.id;
-  }
-
-  const resolved: ResolvedPlan = {
-    kept: new Map(orderedItems.map((item) => [item.id, item])),
-    summary: plan.summary,
-    tokens: orderedItems.reduce(
-      (sum, item) => sum + (entries.all.find((entry) => entry.id === item.id)?.tokens ?? 0),
-      0,
-    ),
-    summaryTokens,
+  const keepPair = (id: string | undefined, callId: string) => {
+    if (!id) throw new Error(`missing tool call/result pair: ${callId}`);
+    if (!items.has(id)) items.set(id, { id });
   };
-  if (earliestKeptId !== undefined) resolved.earliestKeptId = earliestKeptId;
-  return resolved;
+  // Map iteration also visits pairs added while walking the plan.
+  for (const [id, item] of items) {
+    const message = byId.get(id)!.message;
+    if (message.role === "toolResult") keepPair(calls.get(message.toolCallId), message.toolCallId);
+    if (message.role === "assistant") {
+      for (const block of message.content) {
+        if (block.type !== "toolCall") continue;
+        if (item.rewrite !== undefined) throw new Error(`cannot rewrite tool calls: ${id}`);
+        keepPair(results.get(block.id), block.id);
+      }
+    }
+  }
+  const summary = normalizeSummary(input.summary);
+  if (!summary) throw new Error("plan.summary must not be empty");
+  return { items, summary };
 }
 
-function alreadyPrefixed(blocks: readonly LooseBlock[], id: string): boolean {
-  const first = blocks[0];
-  if (!first || first.type !== "text" || typeof first.text !== "string") return false;
-  return first.text === `[${id}]` || first.text.startsWith(`[${id}] `);
+function withEntryId(entry: Entry, rewrite?: string): EditableMessage {
+  const message = withoutThinking(entry.message);
+  const prefix = `[${entry.id}]`;
+  if (rewrite !== undefined) {
+    const text = rewrite === prefix || rewrite.startsWith(`${prefix} `) || rewrite.startsWith(`${prefix}\n`)
+      ? rewrite
+      : `${prefix} ${rewrite}`;
+    return { ...message, content: [{ type: "text", text }] };
+  }
+  const content = typeof message.content === "string"
+    ? [{ type: "text" as const, text: message.content }]
+    : message.content;
+  const first = content[0];
+  if (first?.type === "text" && (first.text === prefix || first.text.startsWith(`${prefix} `))) return message;
+  // Adding a text block preserves the role-specific content of every editable message.
+  return { ...message, content: [{ type: "text", text: prefix }, ...content] } as EditableMessage;
 }
 
-function prefixBlock(id: string): LooseBlock {
-  return { type: "text", text: `[${id}]` };
-}
-
-function prefixedContent(entry: EntryView): ContextEditableContent | undefined {
-  const message = entry.messages[0];
-  if (!message) return undefined;
-  const loose = asMessage(message);
-  const role = entry.role;
-  const rawContent = loose.content;
-  const blocks: LooseBlock[] =
-    typeof rawContent === "string"
-      ? [{ type: "text", text: rawContent }]
-      : contentBlocks(message).map((block) => ({ ...block }));
-
-  const hasThinking = role === "assistant" && blocks.some((block) => block.type === "thinking");
-  if (alreadyPrefixed(blocks, entry.id) && !hasThinking) return undefined;
-
-  const withoutOwnPrefix = alreadyPrefixed(blocks, entry.id) ? blocks.slice(1) : blocks;
-  const body =
-    role === "assistant"
-      ? withoutOwnPrefix.filter((block) => block.type !== "thinking")
-      : withoutOwnPrefix;
-  return [prefixBlock(entry.id), ...body] as unknown as ContextEditableContent;
-}
-
-export function buildEdits(entries: CollectedEntries, resolved: ResolvedPlan): EditOp[] {
-  const edits: EditOp[] = [];
-  for (const entry of entries.all) {
-    const kept = resolved.kept.get(entry.id);
-    if (!kept) {
+export function buildEdits(entries: Entry[], plan: Plan) {
+  const edits: Array<{ targetId: string; replacement: ContextEditEntry["replacement"] }> = [];
+  let firstKeptEntryId: string | undefined;
+  let keptTokens = 0;
+  for (const entry of entries) {
+    const item = plan.items.get(entry.id);
+    if (!item) {
       edits.push({ targetId: entry.id, replacement: null });
       continue;
     }
-    if (kept.rewrite !== undefined) {
-      edits.push({
-        targetId: entry.id,
-        replacement: {
-          content: [{ type: "text", text: `[${entry.id}] ${kept.rewrite}` }],
-        },
-      });
-      continue;
-    }
-    const content = prefixedContent(entry);
-    if (content !== undefined) {
-      edits.push({ targetId: entry.id, replacement: { content } });
-    }
+    firstKeptEntryId ??= entry.id;
+    const message = withEntryId(entry, item.rewrite);
+    keptTokens += estimateTokens(message);
+    if (message !== entry.message) edits.push({ targetId: entry.id, replacement: { content: message.content } });
   }
-  return edits;
+  return { edits, firstKeptEntryId, keptTokens };
 }
 
-export function formatCompactionSummary(
-  summary: string,
-  sessionFile?: string,
-  preamble: string = CHECKPOINT_PREAMBLE,
-): string {
-  const body = normalizeSummary(summary);
-  const logLine = sessionFile
-    ? `Session log: ${sessionFile}. Entry ids such as [c3d4e5f6] in the context below are permanent session entry ids; search this file to recover details that were dropped.`
+/** Old checkpoints stored wrappers in the summary. New ones also store the bare body in details. */
+export function normalizeSummary(raw: string): string {
+  let text = raw.trim();
+  for (;;) {
+    const before = text;
+    if (text.startsWith(CHECKPOINT_PREAMBLE)) text = text.slice(CHECKPOINT_PREAMBLE.length).trim();
+    if (text.startsWith("Session log:")) {
+      const end = text.indexOf("\n\n");
+      text = end < 0 ? "" : text.slice(end + 2).trim();
+    }
+    for (const tag of ["summary", "compacted-summary"]) {
+      if (text.startsWith(`<${tag}>`) && text.endsWith(`</${tag}>`)) {
+        text = text.slice(tag.length + 2, -tag.length - 3).trim();
+      }
+    }
+    if (before === text) break;
+  }
+  return text.replace(/<\/(summary|compacted-summary)>/g, "[/$1]");
+}
+
+export function formatCompactionSummary(summary: string, sessionFile: string | undefined, preamble: string): string {
+  const log = sessionFile
+    ? `Session log: ${sessionFile}. Each [entryId] in the messages below identifies its original JSONL entry; search this file to recover details.`
     : "Session log: unavailable (ephemeral session).";
-  const head = preamble.trim();
-  return `${head ? `${head}\n\n` : ""}${logLine}\n\n${body}`;
+  return [preamble.trim(), log, summary].filter(Boolean).join("\n\n");
 }

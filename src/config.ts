@@ -1,230 +1,133 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { CHECKPOINT_PREAMBLE } from "./plan.ts";
 
-export const CONFIG_FILENAME = "pi-context-plan.json";
-
-export const THINKING_LEVELS = [
-  "off",
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-] as const;
-export type PlanThinkingLevel = (typeof THINKING_LEVELS)[number];
-
-export interface ModelRef {
-  provider: string;
-  id: string;
-}
+export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export type ConfigScope = "global" | "project";
+export interface ModelRef { provider: string; id: string }
 
 export interface ContextPlanConfig {
   enabled: boolean;
   preserveUserMessages: boolean;
   model: ModelRef | null;
-  thinkingLevel: PlanThinkingLevel;
+  thinkingLevel: (typeof THINKING_LEVELS)[number];
   promptTemplate: string;
   systemPrompt: string;
   summaryPreamble: string;
 }
-
-export type ConfigScope = "global" | "project";
-
-export const DEFAULT_SYSTEM_PROMPT = `You compact the context of a Pi coding-agent session: you decide which session entries survive verbatim and you write the handoff summary for the entries you drop.
-
-Never continue the task, never answer a question from the session, and never describe the compaction itself. Your only output is one submit_compaction_plan tool call.`;
-
-// The candidates sit between the framing and the rules on purpose: the model
-// reads the data first and hits the hard constraints immediately before it
-// emits the tool call, which is where ids and conventions get violated. codex-rs,
-// opencode, and DeepSeek's harness all end their prompt with the directive.
-//
-// The summary has no prescribed sections. Kept entries and the protected user
-// messages already carry intent, requirements, and file contents verbatim, so a
-// summary only has to cover the seams of what was dropped, and the model is a
-// better judge of how to shape that than a fixed outline is.
-export const DEFAULT_PROMPT_TEMPLATE = `Compact a Pi coding-agent session: keep the entries another model needs verbatim, and write a handoff for the rest.
-
-Session log: {{sessionLog}}
-Candidate lines are \`[entryId] role (~tokens): content\`, with complete content and no thinking blocks. Unlisted entries stay in the session log but leave the model's context.
-{{protectedNote}}
-{{previousSummary}}
-
-<candidates>
-{{candidates}}
-</candidates>
-
-Keep what no tool can reproduce: reasoning, decisions and their reasons, findings, failing output, and state that nothing else in this context states. Drop what a file read or a command re-run would hand back. Never drop the entries that carry the task in flight; when two entries say the same thing, keep the newer one.
-
-The result has to be clearly smaller than what it replaces.
-
-Rules:
-- Exact ids only; one unknown or duplicate id invalidates the plan.
-- "rewrite" replaces an entry's whole content — shrink verbose entries to the facts that matter. Never rewrite an assistant entry that contains tool calls; keep calls with their results.
-- The summary covers what the dropped entries carried, plus anything still true from a previous summary; newer entries win where they disagree.
-- Do not restate kept content, do not mention compaction, no XML tags. Structure the summary however reads clearest for the next model.
-
-Call {{toolName}} once with the ids and the summary. No plain-text answer.`;
+export type ConfigPatch = Partial<ContextPlanConfig>;
 
 export const DEFAULT_CONFIG: ContextPlanConfig = {
   enabled: true,
   preserveUserMessages: true,
   model: null,
   thinkingLevel: "low",
-  promptTemplate: DEFAULT_PROMPT_TEMPLATE,
-  systemPrompt: DEFAULT_SYSTEM_PROMPT,
+  systemPrompt: `You compact a Pi coding-agent session. Select entries to keep, optionally rewrite them, and summarize the rest.
+Never continue the task or answer questions from the session. Submit one submit_compaction_plan tool call.`,
+  promptTemplate: `Compact this session for the next model. Keep what it needs verbatim, rewrite verbose entries when useful, and write a handoff for the rest.
+
+Session log: {{sessionLog}}
+Entries are [entryId] role (~tokens): content. Thinking is omitted; images are represented by [image].
+Previous summary: {{previousSummary}}
+
+<candidates>
+{{candidates}}
+</candidates>
+
+Keep reasoning, decisions and their reasons, findings, failures, and the task in flight. Drop what a file read or command re-run can reproduce. Prefer newer information when entries overlap or disagree.
+The result should be clearly smaller than the input.
+
+Rules:
+- Use exact entry ids, without duplicates.
+- A rewrite replaces the entry's whole content. Do not rewrite assistant entries containing tool calls; keep calls with their results.
+- Summarize what was dropped and anything still relevant from the previous summary. Do not restate kept content or mention compaction. No XML tags; choose whatever structure reads clearly.
+
+Call {{toolName}} once with the entries and summary. No plain-text answer.`,
   summaryPreamble: CHECKPOINT_PREAMBLE,
 };
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function parseModel(value: unknown): ModelRef | null | undefined {
+export function parseModel(value: unknown): ModelRef | null | undefined {
   if (value === null) return null;
   if (typeof value === "string") {
     const slash = value.indexOf("/");
-    if (slash <= 0 || slash === value.length - 1) return undefined;
-    return { provider: value.slice(0, slash), id: value.slice(slash + 1) };
+    if (slash < 1) return undefined;
+    value = { provider: value.slice(0, slash), id: value.slice(slash + 1) };
   }
-  if (!isRecord(value)) return undefined;
-  const { provider, id } = value;
-  if (typeof provider !== "string" || !provider.trim()) return undefined;
-  if (typeof id !== "string" || !id.trim()) return undefined;
-  return { provider: provider.trim(), id: id.trim() };
-}
-
-function parseThinkingLevel(value: unknown): PlanThinkingLevel | undefined {
-  return typeof value === "string" && (THINKING_LEVELS as readonly string[]).includes(value)
-    ? (value as PlanThinkingLevel)
+  if (!value || typeof value !== "object") return undefined;
+  const { provider, id } = value as Record<string, unknown>;
+  return typeof provider === "string" && provider.trim() && typeof id === "string" && id.trim()
+    ? { provider: provider.trim(), id: id.trim() }
     : undefined;
 }
 
-export function parseConfig(raw: unknown, warn?: (message: string) => void): ContextPlanConfig {
-  const config: ContextPlanConfig = { ...DEFAULT_CONFIG };
-  if (raw === undefined) return config;
-  if (!isRecord(raw)) {
-    warn?.("pi-context-plan config must be a JSON object; using defaults.");
-    return config;
+function parseConfig(raw: Record<string, unknown>, warn: (message: string) => void): ConfigPatch {
+  const config: ConfigPatch = {};
+  for (const key of ["enabled", "preserveUserMessages"] as const) {
+    const value = raw[key];
+    if (typeof value === "boolean") config[key] = value;
+    else if (value !== undefined) warn(`${key} must be a boolean; ignoring it.`);
   }
-  if (typeof raw.enabled === "boolean") config.enabled = raw.enabled;
-  else if (raw.enabled !== undefined) warn?.("pi-context-plan.enabled must be a boolean.");
-
-  if (typeof raw.preserveUserMessages === "boolean") config.preserveUserMessages = raw.preserveUserMessages;
-  else if (raw.preserveUserMessages !== undefined) {
-    warn?.("pi-context-plan.preserveUserMessages must be a boolean.");
+  for (const key of ["promptTemplate", "systemPrompt", "summaryPreamble"] as const) {
+    const value = raw[key];
+    if (typeof value === "string" && (key !== "promptTemplate" || value.trim())) config[key] = value;
+    else if (value !== undefined) warn(`${key} must be ${key === "promptTemplate" ? "a non-empty" : "a"} string; ignoring it.`);
   }
-
   if (raw.model !== undefined) {
     const model = parseModel(raw.model);
     if (model !== undefined) config.model = model;
-    else warn?.('pi-context-plan.model must be { "provider": "...", "id": "..." } or null.');
+    else warn("model must be provider/id, { provider, id }, or null; ignoring it.");
   }
-
   if (raw.thinkingLevel !== undefined) {
-    const level = parseThinkingLevel(raw.thinkingLevel);
-    if (level !== undefined) config.thinkingLevel = level;
-    else warn?.(`pi-context-plan.thinkingLevel must be one of ${THINKING_LEVELS.join(", ")}.`);
+    const level = raw.thinkingLevel;
+    if (typeof level === "string" && THINKING_LEVELS.includes(level as ContextPlanConfig["thinkingLevel"])) {
+      config.thinkingLevel = level as ContextPlanConfig["thinkingLevel"];
+    } else warn(`thinkingLevel must be one of ${THINKING_LEVELS.join(", ")}; ignoring it.`);
   }
-
-  if (raw.promptTemplate !== undefined) {
-    if (typeof raw.promptTemplate === "string" && raw.promptTemplate.trim()) {
-      config.promptTemplate = raw.promptTemplate;
-    } else {
-      warn?.("pi-context-plan.promptTemplate must be a non-empty string.");
-    }
-  }
-
-  if (raw.systemPrompt !== undefined) {
-    if (typeof raw.systemPrompt === "string") config.systemPrompt = raw.systemPrompt;
-    else warn?.("pi-context-plan.systemPrompt must be a string (empty disables it).");
-  }
-
-  if (raw.summaryPreamble !== undefined) {
-    if (typeof raw.summaryPreamble === "string") config.summaryPreamble = raw.summaryPreamble;
-    else warn?.("pi-context-plan.summaryPreamble must be a string (empty disables it).");
-  }
-
   return config;
 }
 
 export function configPaths(cwd: string, agentDir: string): Record<ConfigScope, string> {
   return {
-    global: join(agentDir, CONFIG_FILENAME),
-    project: join(cwd, ".pi", CONFIG_FILENAME),
+    global: join(agentDir, "pi-context-plan.json"),
+    project: join(cwd, ".pi", "pi-context-plan.json"),
   };
 }
 
-function readRaw(path: string, warn?: (message: string) => void): Record<string, unknown> {
-  if (!existsSync(path)) return {};
+function readConfig(path: string): Record<string, unknown> {
+  let text: string;
   try {
-    const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
-    if (!isRecord(parsed)) {
-      warn?.(`${path} must contain a JSON object; ignoring it.`);
-      return {};
-    }
-    return parsed;
+    text = readFileSync(path, "utf8");
   } catch (error) {
-    warn?.(`${path} is not valid JSON (${String(error)}); ignoring it.`);
-    return {};
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw error;
   }
-}
-
-export function loadScopedConfig(
-  scope: ConfigScope,
-  cwd: string,
-  agentDir: string,
-  warn?: (message: string) => void,
-): ContextPlanConfig {
-  const path = configPaths(cwd, agentDir)[scope];
-  return parseConfig(readRaw(path, warn), warn);
+  const raw: unknown = JSON.parse(text);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error(`${path} must contain a JSON object`);
+  return raw as Record<string, unknown>;
 }
 
 export function loadConfig(
   cwd: string,
   agentDir: string,
-  warn?: (message: string) => void,
+  scope: ConfigScope = "project",
+  warn: (message: string) => void = () => {},
 ): ContextPlanConfig {
   const paths = configPaths(cwd, agentDir);
-  const globalRaw = readRaw(paths.global, warn);
-  const projectRaw = readRaw(paths.project, warn);
-  return parseConfig({ ...globalRaw, ...projectRaw }, warn);
-}
-
-export type ConfigPatch = Partial<{
-  enabled: boolean;
-  preserveUserMessages: boolean;
-  model: ModelRef | null;
-  thinkingLevel: PlanThinkingLevel;
-  promptTemplate: string;
-  systemPrompt: string;
-  summaryPreamble: string;
-}>;
-
-export function updateScopeConfig(
-  scope: ConfigScope,
-  cwd: string,
-  agentDir: string,
-  patch: ConfigPatch,
-): void {
-  const path = configPaths(cwd, agentDir)[scope];
-  const raw = readRaw(path);
-  for (const [key, value] of Object.entries(patch)) {
-    if (value === undefined) continue;
-    const defaultValue = DEFAULT_CONFIG[key as keyof ContextPlanConfig];
-    if (value === null || value === defaultValue) {
-      delete raw[key];
-    } else {
-      raw[key] = value;
+  const config = { ...DEFAULT_CONFIG };
+  for (const path of scope === "global" ? [paths.global] : [paths.global, paths.project]) {
+    try {
+      Object.assign(config, parseConfig(readConfig(path), (message) => warn(`${path}: ${message}`)));
+    } catch (error) {
+      warn(`Could not load ${path}: ${String(error)}`);
     }
   }
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `${JSON.stringify(raw, null, 2)}\n`, "utf8");
+  return config;
 }
 
-export function configSummaryPaths(cwd: string, agentDir: string): string {
-  const paths = configPaths(cwd, agentDir);
-  return `global: ${paths.global}\nproject: ${paths.project}`;
+export function updateScopeConfig(scope: ConfigScope, cwd: string, agentDir: string, patch: ConfigPatch): void {
+  const path = configPaths(cwd, agentDir)[scope];
+  // Saving is strict: never overwrite a broken file with an empty/default config.
+  const raw = { ...readConfig(path), ...patch };
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${JSON.stringify(raw, null, 2)}\n`, "utf8");
 }
