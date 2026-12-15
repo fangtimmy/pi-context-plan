@@ -127,7 +127,7 @@ export default function contextPlanExtension(pi: ExtensionAPI): void {
       return;
     }
     if (changes.keptTokens + summaryTokens >= event.preparation.tokensBefore) {
-      warn(`plan keeps ~${formatTokens(changes.keptTokens + summaryTokens)} of ~${formatTokens(event.preparation.tokensBefore)} tokens; applying it without trimming`);
+      warn(`plan keeps ~${formatTokens(changes.keptTokens + summaryTokens)} of ~${formatTokens(event.preparation.tokensBefore)} tokens; applying it unchanged`);
     }
     let lastEditId: string | undefined;
     for (const edit of changes.edits) lastEditId = manager.appendContextEdit(edit.targetId, edit.replacement);

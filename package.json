@@ -1,7 +1,7 @@
 {
   "name": "pi-context-plan",
   "version": "0.1.0",
-  "description": "Plan-based Pi compaction: keep selected session entries, shorten verbose assistant text, summarize the rest.",
+  "description": "Plan-based Pi compaction: keep selected session entries, rewrite what fits in less space, summarize the rest.",
   "keywords": ["pi-extension", "pi-package", "compaction", "context"],
   "license": "MIT",
   "author": "Timmy <fangtimmy@users.noreply.github.com>",

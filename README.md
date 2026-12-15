@@ -1,55 +1,77 @@
 # pi-context-plan
 
-Pi compaction with a model-selected plan: keep entries, shorten verbose assistant text, and summarize the rest. Requires Pi 1.10+.
+Pi compaction where a planning call decides what stays verbatim, what gets rewritten, and what becomes a summary.
 
-## Install
+![Before and after a plan-based compaction](https://raw.githubusercontent.com/fangtimmy/pi-context-plan/main/docs/compaction.svg)
 
-```bash
-pi install npm:pi-context-plan
-pi install git:github.com/fangtimmy/pi-context-plan
-pi -e ./src/index.ts   # from a checkout, for one run
+## Why
+
+Default compaction replaces the whole history with prose. Exact wording, failing output, and the reasons behind a decision disappear into a summary that is itself an approximation. Re-reading a file or re-running a command then costs a full turn.
+
+This extension keeps the decision with the model that can judge it, and keeps the guarantees with code.
+
+## What one compaction does
+
+```text
+session projection ──▶ planner ──▶ keep / rewrite / summarize
+                                        │
+                       local rules ─────┘  ids, tool pairs, user messages
+                                        ▼
+                    context_edit records + compaction summary
 ```
 
-Package installs are recorded in `~/.pi/agent/settings.json`. Add `--local` to write the declaration to `.pi/settings.json` instead.
+The planner reads every supported entry as text — user, assistant, tool result, and custom messages — with its original entry ID. Thinking blocks are omitted; images appear as `[image]`. It answers with one tool call: `{ items: [{ id, rewrite? }], summary }`.
 
-## Use
+Entries it leaves out are omitted from future model context. Everything it keeps is prefixed with its original `[entryId]`:
 
-Compaction runs whenever Pi compacts, automatically or through `/compact [instructions]`.
-Use `/context-plan` to configure the model, thinking level, user-message preservation, prompts, and enabled state. `/context-plan status` shows the effective configuration.
-
-## How it works
-
-1. Read the current session projection. Send user, assistant, tool-result, and custom-message entries to the planner as text, including their original entry IDs. Thinking is omitted; images are represented by `[image]`.
-2. The model calls `submit_compaction_plan` with `{ items: [{ id, rewrite? }], summary }`. Unlisted entries are dropped from future model context.
-3. Validate IDs, apply user-message preservation locally, and keep tool calls together with their results. User messages are visible to the planner; preservation is not part of its instructions. Rewrites are allowed only for user and assistant text, mainly to shorten verbose assistant messages. User preservation overrides user rewrites. Tool results, custom messages, and assistant entries containing tool calls cannot be rewritten; they can only be kept or dropped, with tool pairs kept together. ID prefixes are still added to all retained supported entries.
-4. Append native `context_edit` records, then let Pi append the compaction summary. Every retained supported entry carries its original `[entryId]`, even when its body was not rewritten. Thinking is removed from retained assistant messages.
-
-Pi's direct shell-execution (`bashExecution`) and branch-summary entries are outside this planner's native editing scope; they are not rewritten or given ID prefixes.
-
-Original JSONL records are never deleted or overwritten. On subsequent compactions, the planner reads the latest effective content with the same original IDs. Search the session log by entry ID to recover the original content, or by `targetId` for its edits.
-
-The previous summary's bare body is stored in compaction `details` and passed into the next planning call. The checkpoint preamble and session-log reference are added only to the displayed/model-facing summary.
-
-## Failure handling
-
-A plan is validated before anything is written. If the model replies without calling the tool, or calls it with unknown ids, duplicate ids, an illegal rewrite, or an empty summary, the exact reason is sent back and the planner gets one more request. Provider and network errors are not retried here, since rephrasing cannot fix them. Cancellation stops immediately.
-
-If the second attempt fails too, the extension returns nothing and Pi's default summarizer compacts the session instead. Plans are never trimmed or capped silently: a plan that may not reduce context is applied with a warning. Edits and the compaction record remain separate native appends, not a transaction.
-
-Every failure, retry, fallback, and ineffective plan shows a warning notice; the fallback notice names the reason and how much context Pi summarized, for example:
-
+```text
+[7c1f9e02] user: Fix the login redirect loop. Do not change the public API.
+[c4a8b310] assistant: Loop came from a missing token branch; fix belongs in refreshSession.
 ```
+
+Those IDs are stable. The same entry keeps `[7c1f9e02]` across later compactions, even after its content is rewritten again, so a model that needs detail can read that entry straight out of the session JSONL.
+
+## Rules enforced in code
+
+The planner judges content. These hold regardless of what it answers.
+
+| Rule | Behavior |
+|---|---|
+| Rewrite scope | `rewrite` replaces the whole content of one user or assistant entry. Tool results, custom messages, and assistant entries containing tool calls can only be kept or dropped. |
+| Tool pairs | A kept tool call keeps its result, and a kept result keeps its call. |
+| User messages | Visible to the planner, but with `preserveUserMessages` enabled they are kept unchanged afterwards. The planner is not told this. |
+| Original records | Nothing in the JSONL is deleted or overwritten. Compaction adds records. |
+
+Direct shell executions (`bashExecution`) and branch summaries are outside this editing path: they are neither rewritten nor given ID prefixes.
+
+The previous summary is stored as a bare body in the compaction `details` and fed into the next planning call. The checkpoint preamble and session-log reference are added only to the summary the model sees.
+
+## When planning fails
+
+| Situation | Result |
+|---|---|
+| Model replies without the tool, or sends an invalid plan (unknown or duplicate ID, illegal rewrite, empty summary) | The exact reason goes back to the planner, which gets one more request |
+| Provider or network error | No retry; rephrasing cannot fix it |
+| Second attempt also fails, or the user cancels | Nothing is written; Pi's default summarizer takes over, or the compaction stops |
+| Plan may not reduce context | Applied anyway, with a warning |
+
+Validation always finishes before the first record is written. Every retry, fallback, and ineffective plan is reported:
+
+```text
+context-plan: unknown entry id in plan; asking the planner to correct it
 context-plan: context plan failed: socket hang up. Pi's default summarizer took over for ~157k tokens
 ```
 
-Notices are UI only: they are not added to the session or sent to the model.
+Notices are UI only. They are not stored in the session and not sent to the model.
 
 ## Configuration
+
+`/context-plan` edits the effective settings; `/context-plan status` prints them.
 
 - Global: `<agent-dir>/pi-context-plan.json` (normally `~/.pi/agent/pi-context-plan.json`)
 - Project: `<cwd>/.pi/pi-context-plan.json`
 
-Project fields override global fields, which override the built-in defaults. Settings show the effective values for the selected scope. Explicit values are saved as selected, including defaults and `null`; delete a field from the JSON file to inherit it again. Invalid fields are ignored with a warning. A malformed file is never overwritten by the settings editor.
+Project fields override global ones, which override the defaults. Settings show the effective value for the selected scope, so an inherited value is visible as inherited. Explicit choices are written as chosen, including defaults and `null`; delete a field to inherit it again. Invalid fields are ignored with a warning, and the settings editor never overwrites a malformed file.
 
 ```json
 {
@@ -60,11 +82,9 @@ Project fields override global fields, which override the built-in defaults. Set
 }
 ```
 
-`model` accepts `{ "provider": "...", "id": "..." }`, `"provider/id"`, or `null` for the session model. Thinking levels: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`.
+`model` accepts `{ "provider": "...", "id": "..." }`, `"provider/id"`, or `null` to use the session model. Levels: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`.
 
-`promptTemplate`, `systemPrompt`, and `summaryPreamble` can be edited through `/context-plan` or set in JSON. An empty system prompt or preamble disables it; the prompt template must not be empty.
-
-Prompt template placeholders:
+`promptTemplate`, `systemPrompt`, and `summaryPreamble` are editable in the same dialog or in JSON. An empty system prompt or preamble disables it; the prompt template cannot be empty.
 
 | Placeholder | Value |
 |---|---|
@@ -73,7 +93,17 @@ Prompt template placeholders:
 | `{{candidates}}` | All supported entries, including user messages |
 | `{{toolName}}` | `submit_compaction_plan` |
 
-If `{{candidates}}` is absent, the entries are appended. Old `{{protectedCount}}` and `{{protectedNote}}` placeholders expand to empty text.
+Without `{{candidates}}` the entries are appended. Old `{{protectedCount}}` and `{{protectedNote}}` placeholders expand to empty text.
+
+## Install
+
+```bash
+pi install npm:pi-context-plan
+pi install git:github.com/fangtimmy/pi-context-plan
+pi -e ./src/index.ts          # one run from a checkout
+```
+
+Requires Pi 1.10 or newer. Compaction runs whenever Pi compacts, automatically or through `/compact [instructions]`.
 
 ## Development
 
@@ -82,4 +112,4 @@ bun install
 bun run typecheck
 ```
 
-Source layout: `index.ts` runs compaction, `plan.ts` handles messages and plans, `config.ts` reads/writes configuration, and `settings.ts` provides the settings UI.
+`index.ts` runs the compaction hook, `plan.ts` handles entries and plans, `config.ts` reads and writes settings, and `settings.ts` is the dialog.

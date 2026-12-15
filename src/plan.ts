@@ -45,7 +45,7 @@ export const SUBMIT_PLAN_TOOL: Tool = {
             id: { type: "string", description: "Exact session entry id from the input." },
             rewrite: {
               type: "string",
-              description: "Shorter replacement for user or assistant text, mainly verbose assistant prose. Never rewrite tool results, custom messages, or assistant entries containing tool calls.",
+              description: "Replacement content for a user or assistant entry, mainly to cut length or redundancy. Never rewrite tool results, custom messages, or assistant entries containing tool calls.",
             },
           },
         },

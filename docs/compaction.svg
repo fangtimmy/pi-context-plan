@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 444" width="900" height="444" role="img" aria-labelledby="t d">
+<title id="t">Plan-based compaction</title>
+<desc id="d">A session's entries are read by a planner that keeps, rewrites, or drops each one. The next request contains a summary, the kept entries with their original IDs, and the rewritten ones. Dropped entries remain in the session file.</desc>
+<style>
+  :root {
+    --bg: #ffffff; --panel: #f6f8fa; --card: #ffffff; --line: #e3e7ec; --line-strong: #c9d1da;
+    --text: #1c2024; --muted: #6a7380; --faint: #aab2bd; --accent: #2158b0; --accent-bg: #eff4fc;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0d1117; --panel: #161b22; --card: #11161d; --line: #2a313a; --line-strong: #3c454f;
+      --text: #e6edf3; --muted: #9198a1; --faint: #5b646f; --accent: #6ea8fe; --accent-bg: #16202e;
+    }
+  }
+  .hdr { font: 600 10px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .1em; fill: var(--muted); }
+  .sub { font: 10.5px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: var(--muted); }
+  .id { font: 11.5px ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--accent); }
+  .id.small { font-size: 10.5px; }
+  .meta { font: 10px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: var(--muted); }
+  .meta.accent { fill: var(--accent); letter-spacing: .06em; text-transform: uppercase; font-size: 9.5px; }
+  .body { font: 11.5px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: var(--text); }
+  .faint { fill: var(--faint); }
+  .card { fill: var(--card); stroke: var(--line); }
+  .card.dropped { fill: var(--panel); stroke-dasharray: 4 3; stroke: var(--line-strong); }
+  .card.summary { fill: var(--accent-bg); stroke: var(--line); }
+  .panel { fill: var(--panel); stroke: var(--line); }
+  .strip { fill: var(--panel); stroke: var(--line); }
+  .chip { fill: none; stroke: var(--line-strong); stroke-dasharray: 3 3; }
+  .rule { stroke: var(--line); }
+  .arrow line, .arrow path { stroke: var(--line-strong); stroke-width: 1.25; fill: none; }
+  .action { font: 600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .08em; fill: var(--muted); }
+  .action.rewrite { fill: var(--accent); }
+  .action.drop { fill: var(--faint); }
+</style>
+<rect width="900" height="444" fill="var(--bg)"/>
+<text class="hdr" x="24" y="34">CONTEXT BEFORE</text>
+<text class="sub" x="24" y="48">full entries, as the model last saw them</text>
+<g><rect class="card" x="24" y="66" width="306" height="46" rx="6"/>
+<text class="id " x="36" y="84">b2aaae48</text>
+<text class="meta" x="318" y="84" text-anchor="end">user · 28 tok</text>
+<text class="body " x="36" y="100">Fix the login redirect loop. Do not change the public …</text></g>
+<g><rect class="card" x="24" y="122" width="306" height="46" rx="6"/>
+<text class="id " x="36" y="140">859acfc0</text>
+<text class="meta" x="318" y="140" text-anchor="end">assistant · 1.9k tok</text>
+<text class="body " x="36" y="156">Read auth.ts, traced the loop to refreshSession never …</text></g>
+<g><rect class="card" x="24" y="178" width="306" height="46" rx="6"/>
+<text class="id " x="36" y="196">79e8f1a7</text>
+<text class="meta" x="318" y="196" text-anchor="end">tool call · 2.1k tok</text>
+<text class="body " x="36" y="212">read auth.ts  →  120 lines</text></g>
+<g><rect class="card dropped" x="24" y="234" width="306" height="46" rx="6"/>
+<text class="id faint" x="36" y="252">32bb56d4</text>
+<text class="meta" x="318" y="252" text-anchor="end">assistant · 3.4k tok</text>
+<text class="body faint" x="36" y="268">Long analysis of three token-refresh strategies, most …</text></g>
+<g><rect class="card dropped" x="24" y="290" width="306" height="46" rx="6"/>
+<text class="id faint" x="36" y="308">d3a87e53</text>
+<text class="meta" x="318" y="308" text-anchor="end">tool result · 0.9k tok</text>
+<text class="body faint" x="36" y="324">Old test log: 400 lines of passing cases</text></g>
+<g class="arrow"><line x1="334" y1="201" x2="356" y2="201"/><path d="M355 197 L362 201 L355 205"/></g>
+<g class="arrow"><line x1="540" y1="201" x2="562" y2="201"/><path d="M561 197 L568 201 L561 205"/></g>
+<text class="hdr" x="364" y="34">PLAN</text>
+<text class="sub" x="364" y="48">one tool call</text>
+<rect class="panel" x="364" y="66" width="174" height="270" rx="6"/>
+<text class="id small" x="376" y="94">b2aaae48</text>
+<text class="action keep" x="526" y="94" text-anchor="end">KEEP</text>
+<line class="rule" x1="376" y1="117" x2="526" y2="117"/>
+<text class="id small" x="376" y="150">859acfc0</text>
+<text class="action rewrite" x="526" y="150" text-anchor="end">REWRITE</text>
+<line class="rule" x1="376" y1="173" x2="526" y2="173"/>
+<text class="id small" x="376" y="206">79e8f1a7</text>
+<text class="action keep" x="526" y="206" text-anchor="end">KEEP + RESULT</text>
+<line class="rule" x1="376" y1="229" x2="526" y2="229"/>
+<text class="id small" x="376" y="262">32bb56d4</text>
+<text class="action drop" x="526" y="262" text-anchor="end">DROP</text>
+<line class="rule" x1="376" y1="285" x2="526" y2="285"/>
+<text class="id small" x="376" y="318">d3a87e53</text>
+<text class="action drop" x="526" y="318" text-anchor="end">DROP</text>
+<text class="hdr" x="572" y="34">NEXT REQUEST</text>
+<text class="sub" x="572" y="48">summary plus what the planner kept</text>
+<rect class="card summary" x="572" y="66" width="304" height="62" rx="6"/>
+<text class="meta accent" x="584" y="84">summary · 4.3k tok dropped</text>
+<text class="body" x="584" y="100">Loop came from a missing token branch.</text>
+<text class="body" x="584" y="114">Fix belongs in refreshSession.</text>
+<rect class="card" x="572" y="142" width="304" height="46" rx="6"/>
+<text class="id" x="584" y="160">[b2aaae48] user</text>
+<text class="meta" x="864" y="160" text-anchor="end">28 tok</text>
+<text class="body" x="584" y="176">Fix the login redirect loop. Do not change the public …</text>
+<rect class="card" x="572" y="198" width="304" height="46" rx="6"/>
+<text class="id" x="584" y="216">[859acfc0] assistant</text>
+<text class="meta" x="864" y="216" text-anchor="end">rewritten · 1.9k → 42 tok</text>
+<text class="body" x="584" y="232">Missing token branch in refreshSession; fix there.</text>
+<rect class="card" x="572" y="254" width="304" height="46" rx="6"/>
+<text class="id" x="584" y="272">[79e8f1a7] tool call + result</text>
+<text class="meta" x="864" y="272" text-anchor="end">2.1k tok</text>
+<text class="body" x="584" y="288">read auth.ts  →  120 lines</text>
+<rect class="strip" x="24" y="356" width="852" height="52" rx="6"/>
+<text class="id" x="36" y="376">session.jsonl</text>
+<text class="sub" x="36" y="394">unchanged: dropped entries stay on disk, and every [id] above locates its original here</text>
+<rect class="chip" x="790.4" y="369" width="73.6" height="22" rx="4"/>
+<text class="id small faint" x="798.4" y="384">d3a87e53</text>
+<rect class="chip" x="708.8" y="369" width="73.6" height="22" rx="4"/>
+<text class="id small faint" x="716.8" y="384">32bb56d4</text>
+<text class="sub" x="700.8" y="384" text-anchor="end">dropped, still here</text>
+</svg>
