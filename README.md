@@ -2,13 +2,17 @@
 
 Pi compaction with a model-selected plan: keep entries, shorten verbose assistant text, and summarize the rest. Requires Pi 1.10+.
 
-## Use
+## Install
 
 ```bash
-pi -e ./src/index.ts
+pi install npm:pi-context-plan
+pi install git:github.com/fangtimmy/pi-context-plan
+pi -e ./src/index.ts   # from a checkout, for one run
 ```
 
-Or add this package's absolute path to `packages` in `~/.pi/agent/settings.json`.
+Package installs are recorded in `~/.pi/agent/settings.json`. Add `--local` to write the declaration to `.pi/settings.json` instead.
+
+## Use
 
 Compaction runs whenever Pi compacts, automatically or through `/compact [instructions]`.
 Use `/context-plan` to configure the model, thinking level, user-message preservation, prompts, and enabled state. `/context-plan status` shows the effective configuration.

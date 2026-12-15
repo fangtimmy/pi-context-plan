@@ -1,10 +1,13 @@
 {
   "name": "pi-context-plan",
   "version": "0.1.0",
-  "private": true,
-  "description": "Plan-based Pi compaction: keep selected session entries verbatim, rewrite or summarize the rest.",
-  "keywords": ["pi-extension", "pi-package", "compaction"],
+  "description": "Plan-based Pi compaction: keep selected session entries, shorten verbose assistant text, summarize the rest.",
+  "keywords": ["pi-extension", "pi-package", "compaction", "context"],
   "license": "MIT",
+  "author": "Timmy <fangtimmy@users.noreply.github.com>",
+  "repository": { "type": "git", "url": "git+https://github.com/fangtimmy/pi-context-plan.git" },
+  "homepage": "https://github.com/fangtimmy/pi-context-plan#readme",
+  "bugs": { "url": "https://github.com/fangtimmy/pi-context-plan/issues" },
   "files": ["src", "README.md", "LICENSE"],
   "type": "module",
   "scripts": {
